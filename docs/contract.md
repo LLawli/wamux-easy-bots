@@ -87,8 +87,10 @@ the bot author's.
 A command always starts over: a person waiting on a question who sends a
 command runs that command, and the question is dropped.
 
-Messages this process sent (from any of its bots) are never offered to a bot.
-Without that, two bots on one account answer each other forever.
+Nothing the bot's own account sends reaches a bot: not the bots' messages,
+not another program's on the same wamux, not what someone types on that
+WhatsApp. Without that, two bots, or a bot and another automation, could
+answer each other forever.
 
 The trigger applies to messages. Reactions, receipts and calls only need their
 conversation to be listed. Presence updates go to the bots that follow that

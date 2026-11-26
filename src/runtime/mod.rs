@@ -177,6 +177,8 @@ impl Runtime {
                 // subscriptions; the library keeps them across reconnects.
                 self.follow_presence(&event.account).await;
             }
+            // A vote the account cast itself (its phone) is not a person's answer.
+            EventBody::PollVote(vote) if vote.key.from_me => {}
             EventBody::PollVote(vote) => {
                 let Some(bot) = self.poll_owner(&event.account, &vote.poll.id).await else {
                     return;

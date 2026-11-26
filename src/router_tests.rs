@@ -325,3 +325,34 @@ fn sent_memory_forgets_the_oldest() {
     assert!(router.sent.has("OUT-1"));
     assert!(router.sent.has(&format!("OUT-{SENT_MEMORY}")));
 }
+
+#[test]
+fn nothing_the_account_sends_reaches_a_bot() {
+    // Typed on the phone, or sent by another program on the same wamux: the
+    // router never recorded it, and still drops it.
+    let router = router(&[flow_bot("a", "dm")]);
+    let mut typed = message("111@lid", OWN_PHONE, "oi");
+    typed.key.from_me = true;
+    assert_eq!(routed(&router, &on("acc-1", EventBody::Message(typed))), []);
+
+    let own_reaction = Reaction {
+        key: MessageRef {
+            chat: "111@lid".into(),
+            id: "R9".into(),
+            from_me: true,
+            participant: None,
+        },
+        sender: Sender::default(),
+        emoji: "👍".into(),
+        target: MessageRef::default(),
+    };
+    let router = super::Router::new(
+        &[bot("r", "dm", "on \"reaction\" scope=\"all\" { stop }")],
+        &accounts(),
+    )
+    .unwrap();
+    assert_eq!(
+        routed(&router, &on("acc-1", EventBody::Reaction(own_reaction))),
+        []
+    );
+}

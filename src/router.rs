@@ -158,12 +158,8 @@ impl Router {
             .unwrap_or_default();
         match &event.body {
             EventBody::Message(m) => self.route_message(&event.account, m, &me),
-            EventBody::Reaction(r) if !self.sent.has(&r.key.id) => self.route_in_conversation(
-                &event.account,
-                EventKind::Reaction,
-                &r.key.chat,
-                &r.sender,
-            ),
+            EventBody::Reaction(r) if !r.key.from_me && !self.sent.has(&r.key.id) => self
+                .route_in_conversation(&event.account, EventKind::Reaction, &r.key.chat, &r.sender),
             EventBody::Receipt(r) => {
                 let reader = Sender {
                     jid: r.sender.clone(),
@@ -195,7 +191,7 @@ impl Router {
     fn route_message(&self, account: &str, m: &Message, me: &Identity) -> Vec<Delivery> {
         // Our own sends come back as messages; edits and deletions are not
         // new messages to act on.
-        if self.sent.has(&m.key.id) || m.is_edit || m.is_delete {
+        if m.key.from_me || self.sent.has(&m.key.id) || m.is_edit || m.is_delete {
             return Vec::new();
         }
         let replied_to = m.quoted.as_ref().and_then(|q| self.sent.bot(&q.id));
