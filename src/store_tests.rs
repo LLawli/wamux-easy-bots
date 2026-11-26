@@ -221,5 +221,41 @@ fn a_database_from_a_newer_version_is_refused() {
     let Err(err) = Store::setup(conn) else {
         panic!("opened a newer database")
     };
-    assert!(matches!(err, StoreError::Newer { found: 99 }), "{err}");
+    assert!(matches!(err, StoreError::Newer { found: 99, .. }), "{err}");
+}
+
+#[test]
+fn an_older_database_is_brought_up_to_date() {
+    // A version-1 database: stores and positions only.
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch(super::MIGRATIONS[0]).unwrap();
+    conn.pragma_update(None, "user_version", 1).unwrap();
+    conn.execute(
+        "INSERT INTO records (bot, store, key, data) VALUES ('rpg', 'p', '1', '{\"nome\":\"A\"}')",
+        [],
+    )
+    .unwrap();
+    let store = Store::setup(conn).unwrap();
+    assert_eq!(
+        store.get("rpg", "p", "1").unwrap(),
+        Some(record(&[("nome", "A")]))
+    );
+    store.save_sent("M1", "rpg", None, 1).unwrap();
+    let version: i32 = store
+        .conn()
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, super::schema_version());
+}
+
+#[test]
+fn a_database_from_an_unreleased_build_keeps_its_tables() {
+    // Version 1 that already holds `polls` (written before migrations).
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch(super::MIGRATIONS[0]).unwrap();
+    conn.execute_batch(super::MIGRATIONS[1]).unwrap();
+    conn.pragma_update(None, "user_version", 1).unwrap();
+    let store = Store::setup(conn).unwrap();
+    assert_eq!(store.poll("nada").unwrap(), None);
+    assert_eq!(store.sent_by("nada").unwrap(), None);
 }

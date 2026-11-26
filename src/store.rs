@@ -16,41 +16,51 @@ use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 use crate::contract::Bot;
 use crate::flow::Record;
 
-const SCHEMA_VERSION: i32 = 1;
+/// The schema, one step per version: a database at version N runs the steps
+/// after N, in order, each in its own transaction. Steps are only ever
+/// appended. Versions 2 and 3 create with `IF NOT EXISTS` because databases
+/// written by unreleased builds may already hold those tables at version 1.
+const MIGRATIONS: &[&str] = &[
+    // 1: stores and flow positions.
+    "CREATE TABLE records (
+        bot   TEXT NOT NULL,
+        store TEXT NOT NULL,
+        key   TEXT NOT NULL,
+        data  TEXT NOT NULL,
+        UNIQUE (bot, store, key)
+    );
+    CREATE TABLE positions (
+        bot        TEXT NOT NULL,
+        position   TEXT NOT NULL,
+        cursor     TEXT NOT NULL,
+        updated_ms INTEGER NOT NULL,
+        PRIMARY KEY (bot, position)
+    ) WITHOUT ROWID;",
+    // 2: polls the bots sent, with the secret their votes open with.
+    "CREATE TABLE IF NOT EXISTS polls (
+        id       TEXT NOT NULL PRIMARY KEY,
+        bot      TEXT NOT NULL,
+        account  TEXT NOT NULL,
+        chat     TEXT NOT NULL,
+        secret   BLOB NOT NULL,
+        options  TEXT NOT NULL,
+        multiple INTEGER NOT NULL,
+        sent_ms  INTEGER NOT NULL
+    ) WITHOUT ROWID;",
+    // 3: which bot sent which message, and its name, for reactions.
+    "CREATE TABLE IF NOT EXISTS sent (
+        id      TEXT NOT NULL PRIMARY KEY,
+        bot     TEXT NOT NULL,
+        name    TEXT,
+        sent_ms INTEGER NOT NULL
+    ) WITHOUT ROWID;
+    CREATE INDEX IF NOT EXISTS sent_by_time ON sent (sent_ms);",
+];
 
-const SCHEMA: &str = "
-CREATE TABLE records (
-    bot   TEXT NOT NULL,
-    store TEXT NOT NULL,
-    key   TEXT NOT NULL,
-    data  TEXT NOT NULL,
-    UNIQUE (bot, store, key)
-);
-CREATE TABLE sent (
-    id      TEXT NOT NULL PRIMARY KEY,
-    bot     TEXT NOT NULL,
-    name    TEXT,
-    sent_ms INTEGER NOT NULL
-) WITHOUT ROWID;
-CREATE INDEX sent_by_time ON sent (sent_ms);
-CREATE TABLE polls (
-    id       TEXT NOT NULL PRIMARY KEY,
-    bot      TEXT NOT NULL,
-    account  TEXT NOT NULL,
-    chat     TEXT NOT NULL,
-    secret   BLOB NOT NULL,
-    options  TEXT NOT NULL,
-    multiple INTEGER NOT NULL,
-    sent_ms  INTEGER NOT NULL
-) WITHOUT ROWID;
-CREATE TABLE positions (
-    bot        TEXT NOT NULL,
-    position   TEXT NOT NULL,
-    cursor     TEXT NOT NULL,
-    updated_ms INTEGER NOT NULL,
-    PRIMARY KEY (bot, position)
-) WITHOUT ROWID;
-";
+/// The version this build writes: one per migration.
+fn schema_version() -> i32 {
+    i32::try_from(MIGRATIONS.len()).expect("a handful of migrations fits an i32")
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -58,10 +68,8 @@ pub enum StoreError {
     Sqlite(#[from] rusqlite::Error),
     #[error("a stored record is not valid JSON: {0}")]
     Json(#[from] serde_json::Error),
-    #[error(
-        "the database was written by a newer version (schema {found}, this one knows {SCHEMA_VERSION})"
-    )]
-    Newer { found: i32 },
+    #[error("the database was written by a newer version (schema {found}, this one knows {known})")]
+    Newer { found: i32, known: i32 },
 }
 
 /// A saved position in a flow.
@@ -105,14 +113,23 @@ impl Store {
     fn setup(conn: Connection) -> Result<Self, StoreError> {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "FULL")?;
+        let mut conn = conn;
         let version: i32 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        match version {
-            0 => {
-                conn.execute_batch(SCHEMA)?;
-                conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-            }
-            SCHEMA_VERSION => {}
-            found => return Err(StoreError::Newer { found }),
+        let known = schema_version();
+        if version > known {
+            return Err(StoreError::Newer {
+                found: version,
+                known,
+            });
+        }
+        for (step, sql) in (1..)
+            .zip(MIGRATIONS)
+            .skip(usize::try_from(version).unwrap_or(0))
+        {
+            let tx = conn.transaction()?;
+            tx.execute_batch(sql)?;
+            tx.pragma_update(None, "user_version", step)?;
+            tx.commit()?;
         }
         Ok(Self {
             conn: Mutex::new(conn),
