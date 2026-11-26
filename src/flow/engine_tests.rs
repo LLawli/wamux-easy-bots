@@ -1,0 +1,432 @@
+use std::collections::{BTreeMap, VecDeque};
+use std::future::{Future, ready};
+use std::time::Duration;
+
+use super::{Entry, Root, entry_for_event, entry_for_message, render_plain, resume, start};
+use crate::contract::model::EventKind;
+use crate::contract::{Bot, parse};
+use crate::event::{Event, EventBody, Message, MessageRef, Sender};
+use crate::flow::{
+    Awaiting, Context, Cursor, Effects, OutBody, Outcome, Outgoing, Record, ScriptCall,
+    ScriptResult, Sent, Value,
+};
+
+/// Records what a flow does; answers scripts from a queue.
+#[derive(Default)]
+struct Fake {
+    sent: Vec<Outgoing>,
+    stores: BTreeMap<(String, String), Record>,
+    scripts: VecDeque<ScriptResult>,
+    calls: Vec<ScriptCall>,
+}
+
+impl Fake {
+    fn texts(&self) -> Vec<String> {
+        self.sent
+            .iter()
+            .filter_map(|o| match &o.body {
+                OutBody::Text(t) => Some(t.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn script(&mut self, status: Option<i32>, stdout: &str) {
+        self.scripts.push_back(ScriptResult {
+            status,
+            stdout: stdout.into(),
+        });
+    }
+}
+
+// The fake answers at once, so each method returns a ready future.
+impl Effects for Fake {
+    fn send(&mut self, out: Outgoing) -> impl Future<Output = Result<Sent, String>> + Send {
+        self.sent.push(out);
+        ready(Ok(Sent {
+            id: format!("OUT{}", self.sent.len()),
+        }))
+    }
+
+    fn store_get(
+        &mut self,
+        store: &str,
+        key: &str,
+    ) -> impl Future<Output = Result<Option<Record>, String>> + Send {
+        ready(Ok(self.stores.get(&(store.into(), key.into())).cloned()))
+    }
+
+    fn store_put(
+        &mut self,
+        store: &str,
+        key: &str,
+        record: Record,
+    ) -> impl Future<Output = Result<(), String>> + Send {
+        self.stores.insert((store.into(), key.into()), record);
+        ready(Ok(()))
+    }
+
+    fn store_delete(
+        &mut self,
+        store: &str,
+        key: &str,
+    ) -> impl Future<Output = Result<(), String>> + Send {
+        self.stores.remove(&(store.into(), key.into()));
+        ready(Ok(()))
+    }
+
+    fn store_search(
+        &mut self,
+        store: &str,
+        filters: &[(String, String)],
+    ) -> impl Future<Output = Result<Vec<Record>, String>> + Send {
+        let found = self
+            .stores
+            .iter()
+            .filter(|((s, _), r)| s == store && filters.iter().all(|(f, v)| r.get(f) == Some(v)))
+            .map(|(_, r)| r.clone())
+            .collect();
+        ready(Ok(found))
+    }
+
+    fn run(
+        &mut self,
+        call: ScriptCall,
+    ) -> impl Future<Output = Result<ScriptResult, String>> + Send {
+        self.calls.push(call);
+        ready(
+            self.scripts
+                .pop_front()
+                .ok_or_else(|| "no scripted result".to_owned()),
+        )
+    }
+}
+
+/// A bot with one command `c` whose body is `body`, and the stores named.
+fn bot(body: &str) -> Bot {
+    let source = format!(
+        "bot \"t\" {{\n account \"a\"\n listen {{ dm }}\n store \"s\" {{ }}\n commands {{\n  command \"c\" {{\n{body}\n  }}\n }}\n}}"
+    );
+    parse(&source).unwrap_or_else(|e| panic!("{e:?}\n{source}"))
+}
+
+fn ctx(text: &str) -> Context {
+    let event = Event {
+        account: "acc-1".into(),
+        body: EventBody::Message(Message {
+            key: MessageRef {
+                chat: "111@lid".into(),
+                id: "IN1".into(),
+                ..MessageRef::default()
+            },
+            sender: Sender {
+                jid: "111@lid".into(),
+                alt: None,
+                push_name: "Ana".into(),
+            },
+            text: text.into(),
+            ..Message::default()
+        }),
+    };
+    Context::new("t", "acc-1", &event, Some(text))
+}
+
+async fn run(bot: &Bot, fx: &mut Fake) -> (Cursor, Outcome) {
+    start(bot, Root::Command(0), &ctx("!c"), fx).await
+}
+
+async fn answer(bot: &Bot, cursor: &mut Cursor, text: &str, fx: &mut Fake) -> Outcome {
+    resume(bot, cursor, Value::text(text), &ctx(text), fx).await
+}
+
+#[tokio::test]
+async fn reply_fills_in_built_ins() {
+    let bot = bot("reply \"Oi {{sender.name}}, você disse {{message.text}}\"");
+    let mut fx = Fake::default();
+    let (_, outcome) = run(&bot, &mut fx).await;
+    assert_eq!(outcome, Outcome::Done);
+    assert_eq!(fx.texts(), ["Oi Ana, você disse !c"]);
+    assert!(fx.sent[0].quote, "reply quotes the message");
+}
+
+#[tokio::test]
+async fn ask_waits_and_the_answer_fills_the_variable() {
+    let bot = bot("ask \"Nome?\" into=\"nome\"\nreply \"Oi {{nome}}\"");
+    let mut fx = Fake::default();
+    let (mut cursor, outcome) = run(&bot, &mut fx).await;
+    assert_eq!(outcome, Outcome::Waiting);
+    let wait = cursor.waiting.clone().unwrap();
+    assert_eq!(wait.into, "nome");
+    assert!(matches!(wait.awaiting, Awaiting::Answer { ref question, .. } if question == "OUT1"));
+
+    assert_eq!(
+        answer(&bot, &mut cursor, "Aragorn", &mut fx).await,
+        Outcome::Done
+    );
+    assert_eq!(fx.texts(), ["Nome?", "Oi Aragorn"]);
+}
+
+#[tokio::test]
+async fn if_else_if_else() {
+    let bot = bot(
+        "ask \"n\" into=\"n\"\nif \"{{n}}\" gte=18 { reply \"adulto\" }\nelse-if \"{{n}}\" gte=13 { reply \"jovem\" }\nelse { reply \"criança\" }",
+    );
+    for (age, expected) in [("30", "adulto"), ("15", "jovem"), ("8", "criança")] {
+        let mut fx = Fake::default();
+        let (mut cursor, _) = run(&bot, &mut fx).await;
+        answer(&bot, &mut cursor, age, &mut fx).await;
+        assert_eq!(
+            fx.texts().last().map(String::as_str),
+            Some(expected),
+            "age {age}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_while_with_an_ask_inside_survives_between_messages() {
+    let bot = bot(
+        "ask \"Nome?\" into=\"nome\"\nwhile \"{{nome}}\" not-matches=\"^[A-Za-z ]{3,}$\" limit=3 {\n ask \"De novo:\" into=\"nome\"\n}\nreply \"Ok {{nome}}\"",
+    );
+    let mut fx = Fake::default();
+    let (mut cursor, _) = run(&bot, &mut fx).await;
+    assert_eq!(
+        answer(&bot, &mut cursor, "X1", &mut fx).await,
+        Outcome::Waiting
+    );
+    // Saved and loaded between messages, as the runtime does.
+    let saved = serde_json::to_string(&cursor).unwrap();
+    let mut cursor: Cursor = serde_json::from_str(&saved).unwrap();
+    assert_eq!(
+        answer(&bot, &mut cursor, "Y2", &mut fx).await,
+        Outcome::Waiting
+    );
+    assert_eq!(
+        answer(&bot, &mut cursor, "Aragorn", &mut fx).await,
+        Outcome::Done
+    );
+    assert_eq!(fx.texts(), ["Nome?", "De novo:", "De novo:", "Ok Aragorn"]);
+}
+
+#[tokio::test]
+async fn while_fails_past_its_limit() {
+    let bot = bot("set \"x\" \"a\"\nwhile \"{{x}}\" equals=\"a\" limit=3 { reply \"volta\" }");
+    let mut fx = Fake::default();
+    let (cursor, outcome) = run(&bot, &mut fx).await;
+    assert_eq!(
+        outcome,
+        Outcome::Failed("`while` stopped after 3 turns".into())
+    );
+    assert_eq!(fx.texts().len(), 3);
+    assert!(cursor.waiting.is_none());
+}
+
+#[tokio::test]
+async fn for_over_search_results_and_literals() {
+    let bot = bot(
+        "search \"s\" into=\"todos\"\nset \"t\" \"Lista:\"\nfor each=\"p\" in=\"todos\" { set \"t\" \"{{t}} {{p.nome}}\" }\nreply \"{{t}} ({{todos.count}})\"\nfor each=\"x\" \"a\" \"b\" { reply \"{{x}}\" }",
+    );
+    let mut fx = Fake::default();
+    for (key, nome) in [("1", "Aragorn"), ("2", "Gandalf")] {
+        fx.stores.insert(
+            ("s".into(), key.into()),
+            Record::from([("nome".to_owned(), nome.to_owned())]),
+        );
+    }
+    let (_, outcome) = run(&bot, &mut fx).await;
+    assert_eq!(outcome, Outcome::Done);
+    assert_eq!(fx.texts(), ["Lista: Aragorn Gandalf (2)", "a", "b"]);
+}
+
+#[tokio::test]
+async fn stop_ends_the_run() {
+    let bot = bot("if \"a\" equals=\"a\" { reply \"um\"; stop }\nreply \"dois\"");
+    let mut fx = Fake::default();
+    let (_, outcome) = run(&bot, &mut fx).await;
+    assert_eq!(outcome, Outcome::Done);
+    assert_eq!(fx.texts(), ["um"]);
+}
+
+#[tokio::test]
+async fn save_stored_search_and_delete() {
+    let bot = bot(
+        "if stored=\"s\" key=\"{{sender.lid}}\" { reply \"já tem\"; stop }\nsave \"s\" key=\"{{sender.lid}}\" { field \"nome\" \"Ana\" }\nsearch \"s\" nome=\"Ana\" into=\"r\"\nreply \"{{r.count}} {{r.0.nome}}\"\ndelete \"s\" key=\"{{sender.lid}}\"\nif stored=\"s\" key=\"{{sender.lid}}\" { reply \"ficou\" }",
+    );
+    let mut fx = Fake::default();
+    run(&bot, &mut fx).await;
+    assert_eq!(fx.texts(), ["1 Ana"]);
+    assert!(fx.stores.is_empty());
+}
+
+#[tokio::test]
+async fn combinators() {
+    let bot = bot(
+        "if all {\n check \"5\" gt=1\n any {\n  check \"a\" equals=\"b\"\n  check \"SIM\" equals=\"sim\" ignore-case=#true\n }\n none { check \"x\" contains=\"y\" }\n then { reply \"sim\" }\n}\nelse { reply \"não\" }",
+    );
+    let mut fx = Fake::default();
+    run(&bot, &mut fx).await;
+    assert_eq!(fx.texts(), ["sim"]);
+}
+
+#[tokio::test]
+async fn comparisons_read_numbers_as_people_type_them() {
+    let bot = bot("ask \"n\" into=\"n\"\nif \"{{n}}\" gt=\"2,4\" { reply \"maior\" }");
+    let mut fx = Fake::default();
+    let (mut cursor, _) = run(&bot, &mut fx).await;
+    answer(&bot, &mut cursor, " 2.5 ", &mut fx).await;
+    assert_eq!(fx.texts().last().map(String::as_str), Some("maior"));
+
+    let mut fx = Fake::default();
+    let (mut cursor, _) = run(&bot, &mut fx).await;
+    let outcome = answer(&bot, &mut cursor, "dois", &mut fx).await;
+    assert_eq!(outcome, Outcome::Failed("`dois` is not a number".into()));
+}
+
+#[tokio::test]
+async fn a_pattern_with_placeholders_is_compiled_when_it_runs() {
+    let bot = bot(
+        "set \"p\" \"^a+$\"\nif \"AAA\" matches=\"{{p}}\" ignore-case=#true { reply \"casou\" }",
+    );
+    let mut fx = Fake::default();
+    run(&bot, &mut fx).await;
+    assert_eq!(fx.texts(), ["casou"]);
+}
+
+#[tokio::test]
+async fn script_into_a_variable() {
+    let bot = bot("run \"./nome.sh\" \"{{sender.lid}}\" into=\"r\"\nreply \"={{r}}\"");
+    let mut fx = Fake::default();
+    fx.script(Some(0), "  Aragorn\n");
+    run(&bot, &mut fx).await;
+    assert_eq!(fx.texts(), ["=Aragorn"]);
+    assert_eq!(fx.calls[0].argv, ["./nome.sh", "111@lid"]);
+}
+
+#[tokio::test]
+async fn script_output_as_text_or_json() {
+    let bot = bot("run \"a\"\nrun \"b\" output=\"json\"");
+    let mut fx = Fake::default();
+    fx.script(Some(0), "texto\n");
+    fx.script(
+        Some(0),
+        r#"{"ordered": false, "actions": [{"text": "1"}, {"text": "2", "reply": true}]}"#,
+    );
+    run(&bot, &mut fx).await;
+    assert_eq!(fx.texts(), ["texto", "1", "2"]);
+    assert!(fx.sent[0].quote && fx.sent[0].ordered);
+    assert!(!fx.sent[1].ordered && !fx.sent[1].quote && fx.sent[2].quote);
+}
+
+#[tokio::test]
+async fn script_failures() {
+    let plain = bot("run \"./x.sh\"");
+    let mut fx = Fake::default();
+    fx.script(Some(2), "");
+    assert_eq!(
+        run(&plain, &mut fx).await.1,
+        Outcome::Failed("`./x.sh` exited with status 2".into())
+    );
+
+    let mut fx = Fake::default();
+    fx.script(None, "");
+    let (_, outcome) = run(&plain, &mut fx).await;
+    assert_eq!(
+        outcome,
+        Outcome::Failed("`./x.sh` was stopped before it finished (timeout: 30s)".into())
+    );
+
+    let bad_json = bot("run \"./x.sh\" output=\"json\"");
+    let mut fx = Fake::default();
+    fx.script(Some(0), "oi");
+    let (_, outcome) = run(&bad_json, &mut fx).await;
+    assert!(
+        matches!(outcome, Outcome::Failed(ref e) if e.starts_with("`./x.sh`: the script's output"))
+    );
+}
+
+#[tokio::test]
+async fn script_as_a_condition() {
+    let bot = bot("if run \"./pode.sh\" { reply \"pode\" }\nelse { reply \"não pode\" }");
+    for (status, expected) in [(0, "pode"), (1, "não pode")] {
+        let mut fx = Fake::default();
+        fx.script(Some(status), "");
+        run(&bot, &mut fx).await;
+        assert_eq!(fx.texts(), [expected]);
+    }
+    let mut fx = Fake::default();
+    fx.script(Some(3), "");
+    let (_, outcome) = run(&bot, &mut fx).await;
+    assert_eq!(
+        outcome,
+        Outcome::Failed("`./pode.sh` exited with status 3".into())
+    );
+    assert_eq!(fx.calls[0].timeout, Duration::from_secs(30));
+}
+
+#[tokio::test]
+async fn poll_waits_for_the_vote() {
+    let bot = bot(
+        "poll \"Classe de {{sender.name}}?\" into=\"c\" { option \"Mago\"; option \"Ladino\" }\nreply \"{{c}}\"",
+    );
+    let mut fx = Fake::default();
+    let (mut cursor, outcome) = run(&bot, &mut fx).await;
+    assert_eq!(outcome, Outcome::Waiting);
+    assert_eq!(
+        fx.sent[0].body,
+        OutBody::Poll {
+            question: "Classe de Ana?".into(),
+            options: vec!["Mago".into(), "Ladino".into()],
+            multiple: false,
+        }
+    );
+    assert!(matches!(
+        cursor.waiting.as_ref().unwrap().awaiting,
+        Awaiting::Vote { ref poll, .. } if poll == "OUT1"
+    ));
+    answer(&bot, &mut cursor, "Mago", &mut fx).await;
+    assert_eq!(fx.texts(), ["Mago"]);
+}
+
+#[tokio::test]
+async fn a_cursor_from_another_version_of_the_bot_fails_cleanly() {
+    let before = bot("if \"a\" equals=\"a\" {\n ask \"n\" into=\"n\"\n}");
+    let after = bot("reply \"mudou\"");
+    let mut fx = Fake::default();
+    let (mut cursor, _) = run(&before, &mut fx).await;
+    let outcome = answer(&after, &mut cursor, "x", &mut fx).await;
+    assert!(matches!(outcome, Outcome::Failed(ref e) if e.contains("changed")));
+}
+
+#[test]
+fn commands_are_found_ignoring_case_and_by_alias() {
+    let source = "bot \"t\" { account \"a\"; listen { dm }; commands prefix=\"!\" { unknown reply=\"?\"; command \"cadastro\" alias=\"registrar\" { stop }; command \"lista\" { stop } } }";
+    let bot = parse(source).unwrap();
+    assert_eq!(
+        entry_for_message(&bot, "!cadastro"),
+        Entry::Run(Root::Command(0))
+    );
+    assert_eq!(
+        entry_for_message(&bot, "  !Registrar agora"),
+        Entry::Run(Root::Command(0))
+    );
+    assert_eq!(
+        entry_for_message(&bot, "!LISTA"),
+        Entry::Run(Root::Command(1))
+    );
+    assert!(matches!(entry_for_message(&bot, "!nada"), Entry::Reply(_)));
+    assert_eq!(entry_for_message(&bot, "oi"), Entry::Ignore);
+
+    let Entry::Reply(reply) = entry_for_message(&bot, "!nada") else {
+        panic!()
+    };
+    assert_eq!(render_plain(&reply, &ctx("!nada")), "?");
+}
+
+#[test]
+fn flows_and_event_handlers_have_their_entry() {
+    let source = "bot \"t\" { account \"a\"; listen { dm }; flow { stop }; on \"call\" { stop } }";
+    let bot = parse(source).unwrap();
+    assert_eq!(entry_for_message(&bot, "qualquer"), Entry::Run(Root::Flow));
+    assert_eq!(entry_for_event(&bot, EventKind::Call), Some(Root::On(0)));
+    assert_eq!(entry_for_event(&bot, EventKind::Reaction), None);
+}

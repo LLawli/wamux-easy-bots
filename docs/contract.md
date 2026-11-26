@@ -155,7 +155,8 @@ commands prefix="!" {
 }
 ```
 
-The first word after the prefix picks the command. `unknown` decides what an
+The first word after the prefix picks the command, ignoring case (phone
+keyboards capitalize the first letter, so `!Cadastro` is `!cadastro`). `unknown` decides what an
 unrecognized command gets; a message without the prefix is ignored, unless it
 answers a waiting `ask` or `poll`. The default for `unknown` is `ignore`.
 
@@ -255,6 +256,9 @@ forever.
 Operators: `equals`, `not-equals`, `contains`, `not-contains`, `starts-with`,
 `ends-with`, `matches`, `not-matches` (regular expressions), and `gt`, `gte`,
 `lt`, `lte` (numbers; a value that is not a number fails the run).
+
+`equals` and `not-equals` ignore spaces at either end, which phones often add.
+Numbers are read as people type them: `10`, `2.5` or `2,5`.
 
 Combining conditions:
 

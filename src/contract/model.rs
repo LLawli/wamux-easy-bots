@@ -48,7 +48,8 @@ pub enum Trigger {
     MentionOrReply,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// Saved inside a waiting flow's position, hence serde.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum AnswerMode {
     #[default]
     Trigger,
@@ -239,6 +240,13 @@ pub enum Action {
 }
 
 pub const DEFAULT_WHILE_LIMIT: u32 = 100;
+
+/// A number as people type it: `10`, ` 2.5 `, or `2,5` with a decimal comma.
+/// The parser and the flow engine both read numbers through this, so a
+/// literal the file accepts is one the comparison can use.
+pub fn number(text: &str) -> Option<f64> {
+    text.trim().replace(',', ".").parse().ok()
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ForSource {

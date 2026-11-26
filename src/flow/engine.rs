@@ -1,0 +1,688 @@
+//! Runs a flow from where it is until it ends, stops, fails, or waits for
+//! someone's answer.
+//!
+//! The position is a [`Cursor`]: a stack of the blocks being run, the loop
+//! counters and the variables. It serializes, so a person's place in a flow
+//! can be saved between their messages and survive a restart. A saved
+//! cursor names blocks by their position in the bot file; if the file
+//! changed meanwhile and the position no longer exists, the run fails
+//! instead of resuming somewhere else.
+
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::time::Duration;
+
+use regex::{Regex, RegexBuilder};
+use serde::{Deserialize, Serialize};
+
+use crate::contract::Bot;
+use crate::contract::model::{
+    Action, AnswerMode, Block, CompareOp, Condition, DEFAULT_SCRIPT_TIMEOUT, EventKind, ForSource,
+    Handler, Output, Script, Unknown,
+};
+use crate::contract::template::{Part, Path, Template};
+
+use super::context::Context;
+use super::effects::{Effects, OutBody, Outgoing, ScriptCall, ScriptResult};
+use super::output;
+use super::value::{Record, Value};
+
+const CHANGED: &str = "the bot file changed while this conversation was in the middle of it";
+
+/// The block a run starts in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Root {
+    Command(usize),
+    Flow,
+    On(usize),
+}
+
+/// What an accepted message starts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Entry {
+    Run(Root),
+    /// An unrecognized command, answered by `unknown reply=`.
+    Reply(Template),
+    Ignore,
+}
+
+/// Which part of an action a block is: an `if` branch, its `else`, or the
+/// body of a loop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+enum Sub {
+    Branch(usize),
+    Else,
+    Body,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+struct Step {
+    action: usize,
+    sub: Sub,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+enum FrameKind {
+    Block,
+    While {
+        turns: u32,
+    },
+    For {
+        var: String,
+        items: Vec<Value>,
+        next: usize,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Frame {
+    /// From the root block down to this one.
+    path: Vec<Step>,
+    /// The next action to run in this block.
+    index: usize,
+    kind: FrameKind,
+}
+
+impl Frame {
+    fn block(path: Vec<Step>) -> Self {
+        Self {
+            path,
+            index: 0,
+            kind: FrameKind::Block,
+        }
+    }
+}
+
+/// What a waiting flow needs to continue.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Awaiting {
+    /// An `ask`: the person's next message. `question` is the id of the
+    /// message that asked, for `answer=reply`.
+    Answer {
+        question: String,
+        mode: Option<AnswerMode>,
+    },
+    /// A `poll`: the person's vote on it.
+    Vote {
+        poll: String,
+        options: Vec<String>,
+        multiple: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Wait {
+    pub into: String,
+    pub awaiting: Awaiting,
+    pub timeout: Option<Duration>,
+}
+
+/// A position in a flow, with its variables.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cursor {
+    pub root: Root,
+    frames: Vec<Frame>,
+    pub vars: BTreeMap<String, Value>,
+    pub waiting: Option<Wait>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    Done,
+    /// The cursor's `waiting` says for what.
+    Waiting,
+    Failed(String),
+}
+
+/// What an accepted message starts in this bot (docs/contract.md,
+/// "commands"). Command names are matched ignoring case, because phone
+/// keyboards capitalize the first letter.
+pub fn entry_for_message(bot: &Bot, text: &str) -> Entry {
+    match &bot.handler {
+        Some(Handler::Flow(_)) => Entry::Run(Root::Flow),
+        Some(Handler::Commands(commands)) => {
+            let Some(rest) = text.trim_start().strip_prefix(commands.prefix.as_str()) else {
+                return Entry::Ignore;
+            };
+            let word = rest.split_whitespace().next().unwrap_or("").to_lowercase();
+            let found = commands.commands.iter().position(|c| {
+                c.name.to_lowercase() == word || c.aliases.iter().any(|a| a.to_lowercase() == word)
+            });
+            match (found, &commands.unknown) {
+                (Some(i), _) => Entry::Run(Root::Command(i)),
+                (None, Unknown::Reply(reply)) => Entry::Reply(reply.clone()),
+                (None, Unknown::Ignore) => Entry::Ignore,
+            }
+        }
+        Some(Handler::Forward(_)) | None => Entry::Ignore,
+    }
+}
+
+/// The `on` handler of this bot for an event kind.
+pub fn entry_for_event(bot: &Bot, kind: EventKind) -> Option<Root> {
+    bot.on.iter().position(|h| h.event == kind).map(Root::On)
+}
+
+/// Starts a run at `root`.
+pub async fn start<E: Effects>(
+    bot: &Bot,
+    root: Root,
+    ctx: &Context,
+    fx: &mut E,
+) -> (Cursor, Outcome) {
+    let mut cursor = Cursor {
+        root,
+        frames: vec![Frame::block(Vec::new())],
+        vars: BTreeMap::new(),
+        waiting: None,
+    };
+    let outcome = Run { bot, ctx, fx }.drive(&mut cursor).await;
+    (cursor, outcome)
+}
+
+/// Continues a waiting run with the answer, stored in the variable the
+/// `ask` or `poll` named.
+pub async fn resume<E: Effects>(
+    bot: &Bot,
+    cursor: &mut Cursor,
+    answer: Value,
+    ctx: &Context,
+    fx: &mut E,
+) -> Outcome {
+    let Some(wait) = cursor.waiting.take() else {
+        return Outcome::Failed("nothing was waiting for an answer".into());
+    };
+    cursor.vars.insert(wait.into, answer);
+    Run { bot, ctx, fx }.drive(cursor).await
+}
+
+/// Renders a template with no flow variables, such as `unknown reply=`.
+pub fn render_plain(template: &Template, ctx: &Context) -> String {
+    render(template, ctx, &BTreeMap::new())
+}
+
+struct Run<'a, E> {
+    bot: &'a Bot,
+    ctx: &'a Context,
+    fx: &'a mut E,
+}
+
+impl<E: Effects> Run<'_, E> {
+    async fn drive(&mut self, cur: &mut Cursor) -> Outcome {
+        match self.steps(cur).await {
+            Ok(outcome) => outcome,
+            Err(reason) => {
+                cur.frames.clear();
+                cur.waiting = None;
+                Outcome::Failed(reason)
+            }
+        }
+    }
+
+    async fn steps(&mut self, cur: &mut Cursor) -> Result<Outcome, String> {
+        let bot = self.bot;
+        loop {
+            let Some(frame) = cur.frames.last_mut() else {
+                return Ok(Outcome::Done);
+            };
+            let block = resolve(bot, cur.root, &frame.path).ok_or(CHANGED)?;
+            let Some(action) = block.get(frame.index) else {
+                let finished = cur.frames.pop().ok_or(CHANGED)?;
+                self.finish(finished, cur).await?;
+                continue;
+            };
+            let at = (frame.path.clone(), frame.index);
+            frame.index += 1;
+            if self.act(action, at, cur).await? {
+                return Ok(Outcome::Waiting);
+            }
+        }
+    }
+
+    /// The end of a block: a loop decides whether to go around again.
+    async fn finish(&mut self, frame: Frame, cur: &mut Cursor) -> Result<(), String> {
+        match frame.kind {
+            FrameKind::Block => Ok(()),
+            FrameKind::While { turns } => {
+                let (last, parent) = frame.path.split_last().ok_or(CHANGED)?;
+                let Some(Action::While {
+                    condition, limit, ..
+                }) = resolve(self.bot, cur.root, parent).and_then(|b| b.get(last.action))
+                else {
+                    return Err(CHANGED.into());
+                };
+                if self.eval(condition, &cur.vars).await? {
+                    if turns >= *limit {
+                        return Err(format!("`while` stopped after {limit} turns"));
+                    }
+                    cur.frames.push(Frame {
+                        path: frame.path,
+                        index: 0,
+                        kind: FrameKind::While { turns: turns + 1 },
+                    });
+                }
+                Ok(())
+            }
+            FrameKind::For { var, items, next } => {
+                if let Some(item) = items.get(next).cloned() {
+                    cur.vars.insert(var.clone(), item);
+                    cur.frames.push(Frame {
+                        path: frame.path,
+                        index: 0,
+                        kind: FrameKind::For {
+                            var,
+                            items,
+                            next: next + 1,
+                        },
+                    });
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Runs one action. `Ok(true)` when the flow now waits for an answer.
+    async fn act(
+        &mut self,
+        action: &Action,
+        (path, index): (Vec<Step>, usize),
+        cur: &mut Cursor,
+    ) -> Result<bool, String> {
+        let child = |sub| {
+            let mut p = path.clone();
+            p.push(Step { action: index, sub });
+            p
+        };
+        match action {
+            Action::If {
+                branches,
+                otherwise,
+            } => {
+                for (n, (condition, _)) in branches.iter().enumerate() {
+                    if self.eval(condition, &cur.vars).await? {
+                        cur.frames.push(Frame::block(child(Sub::Branch(n))));
+                        return Ok(false);
+                    }
+                }
+                if otherwise.is_some() {
+                    cur.frames.push(Frame::block(child(Sub::Else)));
+                }
+            }
+            Action::While { condition, .. } => {
+                if self.eval(condition, &cur.vars).await? {
+                    cur.frames.push(Frame {
+                        path: child(Sub::Body),
+                        index: 0,
+                        kind: FrameKind::While { turns: 1 },
+                    });
+                }
+            }
+            Action::For { var, source, .. } => {
+                let items = match source {
+                    ForSource::Variable(v) => cur.vars.get(v).map_or_else(Vec::new, Value::items),
+                    ForSource::Literal(items) => items
+                        .iter()
+                        .map(|t| Value::Text(self.render(t, &cur.vars)))
+                        .collect(),
+                };
+                if let Some(first) = items.first().cloned() {
+                    cur.vars.insert(var.clone(), first);
+                    cur.frames.push(Frame {
+                        path: child(Sub::Body),
+                        index: 0,
+                        kind: FrameKind::For {
+                            var: var.clone(),
+                            items,
+                            next: 1,
+                        },
+                    });
+                }
+            }
+            Action::Ask { .. } | Action::Poll { .. } => {
+                cur.waiting = Some(self.wait_for(action, &cur.vars).await?);
+                return Ok(true);
+            }
+            Action::Stop => cur.frames.clear(),
+            other => self.effect(other, cur).await?,
+        }
+        Ok(false)
+    }
+
+    /// Sends the question or the poll and says what the flow now waits for.
+    async fn wait_for(
+        &mut self,
+        action: &Action,
+        vars: &BTreeMap<String, Value>,
+    ) -> Result<Wait, String> {
+        match action {
+            Action::Ask {
+                question,
+                into,
+                answer,
+                timeout,
+            } => {
+                let text = self.render(question, vars);
+                let sent = self.fx.send(Outgoing::text(text, true)).await?;
+                Ok(Wait {
+                    into: into.clone(),
+                    awaiting: Awaiting::Answer {
+                        question: sent.id,
+                        mode: *answer,
+                    },
+                    timeout: *timeout,
+                })
+            }
+            Action::Poll {
+                question,
+                into,
+                multiple,
+                options,
+            } => {
+                let options: Vec<String> = options.iter().map(|o| self.render(o, vars)).collect();
+                let poll = Outgoing {
+                    body: OutBody::Poll {
+                        question: self.render(question, vars),
+                        options: options.clone(),
+                        multiple: *multiple,
+                    },
+                    quote: false,
+                    to: None,
+                    ordered: true,
+                };
+                let sent = self.fx.send(poll).await?;
+                Ok(Wait {
+                    into: into.clone(),
+                    awaiting: Awaiting::Vote {
+                        poll: sent.id,
+                        options,
+                        multiple: *multiple,
+                    },
+                    timeout: None,
+                })
+            }
+            _ => Err("only `ask` and `poll` wait for an answer".into()),
+        }
+    }
+
+    /// The actions that do something outside the flow and then go on.
+    async fn effect(&mut self, action: &Action, cur: &mut Cursor) -> Result<(), String> {
+        match action {
+            Action::Reply(text) => {
+                let text = self.render(text, &cur.vars);
+                self.fx.send(Outgoing::text(text, true)).await?;
+            }
+            Action::Send { text, to } => {
+                let out = Outgoing {
+                    to: to.as_ref().map(|t| self.render(t, &cur.vars)),
+                    ..Outgoing::text(self.render(text, &cur.vars), false)
+                };
+                self.fx.send(out).await?;
+            }
+            Action::React(emoji) => {
+                let out = Outgoing {
+                    body: OutBody::React(self.render(emoji, &cur.vars)),
+                    quote: false,
+                    to: None,
+                    ordered: true,
+                };
+                self.fx.send(out).await?;
+            }
+            Action::Set { var, value } => {
+                let value = Value::Text(self.render(value, &cur.vars));
+                cur.vars.insert(var.clone(), value);
+            }
+            Action::Save { store, key, fields } => {
+                let record: Record = fields
+                    .iter()
+                    .map(|(name, value)| (name.clone(), self.render(value, &cur.vars)))
+                    .collect();
+                let key = self.render(key, &cur.vars);
+                self.fx.store_put(store, &key, record).await?;
+            }
+            Action::Search {
+                store,
+                filters,
+                into,
+            } => {
+                let filters: Vec<(String, String)> = filters
+                    .iter()
+                    .map(|(field, value)| (field.clone(), self.render(value, &cur.vars)))
+                    .collect();
+                let found = self.fx.store_search(store, &filters).await?;
+                let list = Value::List(found.into_iter().map(Value::Record).collect());
+                cur.vars.insert(into.clone(), list);
+            }
+            Action::Delete { store, key } => {
+                let key = self.render(key, &cur.vars);
+                self.fx.store_delete(store, &key).await?;
+            }
+            Action::Run { script, into } => self.run_script(script, into.as_deref(), cur).await?,
+            // Control flow and waiting are handled by `act`.
+            Action::If { .. }
+            | Action::While { .. }
+            | Action::For { .. }
+            | Action::Ask { .. }
+            | Action::Poll { .. }
+            | Action::Stop => {}
+        }
+        Ok(())
+    }
+
+    async fn run_script(
+        &mut self,
+        script: &Script,
+        into: Option<&str>,
+        cur: &mut Cursor,
+    ) -> Result<(), String> {
+        let (program, result) = self.script(&script.argv, script.timeout, &cur.vars).await?;
+        if result.status != Some(0) {
+            return Err(exit_failure(&program, &result));
+        }
+        if let Some(var) = into {
+            cur.vars
+                .insert(var.to_owned(), Value::text(result.stdout.trim()));
+            return Ok(());
+        }
+        let messages = match script.output {
+            Output::Text => output::text(&result.stdout),
+            Output::Json => {
+                output::json(&result.stdout).map_err(|e| format!("`{program}`: {e}"))?
+            }
+        };
+        for message in messages {
+            self.fx.send(message).await?;
+        }
+        Ok(())
+    }
+
+    /// Starts a script and waits for it. A run that was killed (timeout or
+    /// signal) is an error; any exit status is returned.
+    async fn script(
+        &mut self,
+        argv: &[Template],
+        timeout: Duration,
+        vars: &BTreeMap<String, Value>,
+    ) -> Result<(String, ScriptResult), String> {
+        let argv: Vec<String> = argv.iter().map(|t| self.render(t, vars)).collect();
+        let program = argv.first().cloned().unwrap_or_default();
+        let result = self.fx.run(ScriptCall { argv, timeout }).await?;
+        if result.status.is_none() {
+            return Err(format!(
+                "`{program}` was stopped before it finished (timeout: {}s)",
+                timeout.as_secs()
+            ));
+        }
+        Ok((program, result))
+    }
+
+    fn eval<'b>(
+        &'b mut self,
+        condition: &'b Condition,
+        vars: &'b BTreeMap<String, Value>,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, String>> + Send + 'b>> {
+        Box::pin(async move {
+            match condition {
+                Condition::Compare {
+                    value,
+                    op,
+                    operand,
+                    ignore_case,
+                } => compare(
+                    op,
+                    &self.render(value, vars),
+                    &self.render(operand, vars),
+                    *ignore_case,
+                ),
+                Condition::Stored { store, key } => {
+                    let key = self.render(key, vars);
+                    Ok(self.fx.store_get(store, &key).await?.is_some())
+                }
+                Condition::Run(argv) => {
+                    let (program, result) = self.script(argv, DEFAULT_SCRIPT_TIMEOUT, vars).await?;
+                    match result.status {
+                        Some(0) => Ok(true),
+                        Some(1) => Ok(false),
+                        _ => Err(exit_failure(&program, &result)),
+                    }
+                }
+                Condition::All(all) => {
+                    for c in all {
+                        if !self.eval(c, vars).await? {
+                            return Ok(false);
+                        }
+                    }
+                    Ok(true)
+                }
+                Condition::Any(any) => {
+                    for c in any {
+                        if self.eval(c, vars).await? {
+                            return Ok(true);
+                        }
+                    }
+                    Ok(false)
+                }
+                Condition::None(none) => {
+                    for c in none {
+                        if self.eval(c, vars).await? {
+                            return Ok(false);
+                        }
+                    }
+                    Ok(true)
+                }
+            }
+        })
+    }
+
+    fn render(&self, template: &Template, vars: &BTreeMap<String, Value>) -> String {
+        render(template, self.ctx, vars)
+    }
+}
+
+fn render(template: &Template, ctx: &Context, vars: &BTreeMap<String, Value>) -> String {
+    template
+        .parts()
+        .iter()
+        .map(|part| match part {
+            Part::Text(text) => text.clone(),
+            Part::Path(path) => lookup(path, ctx, vars).render(),
+        })
+        .collect()
+}
+
+/// A built-in (`sender.name`) or a flow variable (`p.nome`); a value that
+/// does not exist for this event reads as empty text.
+fn lookup(path: &Path, ctx: &Context, vars: &BTreeMap<String, Value>) -> Value {
+    if let Some(value) = ctx.builtin(&path.to_string()) {
+        return value.clone();
+    }
+    vars.get(path.root())
+        .and_then(|v| v.get(&path.segments[1..]))
+        .unwrap_or_else(|| Value::text(""))
+}
+
+fn exit_failure(program: &str, result: &ScriptResult) -> String {
+    let status = result
+        .status
+        .map_or_else(|| "a signal".to_owned(), |s| format!("status {s}"));
+    format!("`{program}` exited with {status}")
+}
+
+fn compare(op: &CompareOp, value: &str, operand: &str, ignore_case: bool) -> Result<bool, String> {
+    let fold = |s: &str| {
+        if ignore_case {
+            s.to_lowercase()
+        } else {
+            s.to_owned()
+        }
+    };
+    let (v, o) = (fold(value), fold(operand));
+    Ok(match op {
+        // Text typed on a phone often ends in a space; it is not part of the answer.
+        CompareOp::Equals => v.trim() == o.trim(),
+        CompareOp::NotEquals => v.trim() != o.trim(),
+        CompareOp::Contains => v.contains(&o),
+        CompareOp::NotContains => !v.contains(&o),
+        CompareOp::StartsWith => v.starts_with(&o),
+        CompareOp::EndsWith => v.ends_with(&o),
+        CompareOp::Matches(re) => matches(re.as_ref(), value, operand, ignore_case)?,
+        CompareOp::NotMatches(re) => !matches(re.as_ref(), value, operand, ignore_case)?,
+        CompareOp::Gt => number(value)? > number(operand)?,
+        CompareOp::Gte => number(value)? >= number(operand)?,
+        CompareOp::Lt => number(value)? < number(operand)?,
+        CompareOp::Lte => number(value)? <= number(operand)?,
+    })
+}
+
+/// A pattern compiled at load, or one with placeholders compiled now.
+fn matches(
+    re: Option<&Regex>,
+    value: &str,
+    pattern: &str,
+    ignore_case: bool,
+) -> Result<bool, String> {
+    if let Some(re) = re {
+        return Ok(re.is_match(value));
+    }
+    RegexBuilder::new(pattern)
+        .case_insensitive(ignore_case)
+        .build()
+        .map(|re| re.is_match(value))
+        .map_err(|e| format!("`{pattern}` is not a valid regular expression: {e}"))
+}
+
+fn number(text: &str) -> Result<f64, String> {
+    crate::contract::model::number(text).ok_or_else(|| format!("`{text}` is not a number"))
+}
+
+fn root_block(bot: &Bot, root: Root) -> Option<&Block> {
+    match (root, &bot.handler) {
+        (Root::Command(i), Some(Handler::Commands(c))) => c.commands.get(i).map(|c| &c.body),
+        (Root::Flow, Some(Handler::Flow(block))) => Some(block),
+        (Root::On(i), _) => bot.on.get(i).map(|h| &h.body),
+        _ => None,
+    }
+}
+
+fn resolve<'b>(bot: &'b Bot, root: Root, path: &[Step]) -> Option<&'b Block> {
+    let mut block = root_block(bot, root)?;
+    for step in path {
+        block = match (block.get(step.action)?, step.sub) {
+            (Action::If { branches, .. }, Sub::Branch(n)) => &branches.get(n)?.1,
+            (
+                Action::If {
+                    otherwise: Some(otherwise),
+                    ..
+                },
+                Sub::Else,
+            ) => otherwise,
+            (Action::While { body, .. } | Action::For { body, .. }, Sub::Body) => body,
+            _ => return None,
+        };
+    }
+    Some(block)
+}
+
+#[cfg(test)]
+#[path = "engine_tests.rs"]
+mod tests;

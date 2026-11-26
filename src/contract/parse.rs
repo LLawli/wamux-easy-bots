@@ -1224,7 +1224,7 @@ impl Parser {
             }
             for (entry, template) in [(operand, Some(&operand_t)), (value, value_t.as_ref())] {
                 if let Some(lit) = template.and_then(Template::as_literal)
-                    && lit.trim().parse::<f64>().is_err()
+                    && super::model::number(&lit).is_none()
                 {
                     self.err(
                         entry_span(entry),

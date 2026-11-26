@@ -1,0 +1,98 @@
+//! Everything a flow does outside itself. The engine only calls this trait,
+//! so it is tested with a fake and runs for real against wamux, SQLite and
+//! child processes.
+
+use std::future::Future;
+use std::time::Duration;
+
+use super::value::Record;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OutBody {
+    Text(String),
+    /// A reaction to the message that started the run.
+    React(String),
+    Poll {
+        question: String,
+        options: Vec<String>,
+        multiple: bool,
+    },
+}
+
+/// Something to send.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Outgoing {
+    pub body: OutBody,
+    /// Quote the message that started the run.
+    pub quote: bool,
+    /// Another conversation; `None` answers where the event happened.
+    pub to: Option<String>,
+    /// Wait for WhatsApp to acknowledge it before anything else is sent.
+    pub ordered: bool,
+}
+
+impl Outgoing {
+    pub fn text(text: String, quote: bool) -> Self {
+        Self {
+            body: OutBody::Text(text),
+            quote,
+            to: None,
+            ordered: true,
+        }
+    }
+}
+
+/// A message as sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sent {
+    pub id: String,
+}
+
+/// A script to start: program and arguments, already filled in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScriptCall {
+    pub argv: Vec<String>,
+    pub timeout: Duration,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScriptResult {
+    /// The exit status; `None` when it was killed (timeout, signal).
+    pub status: Option<i32>,
+    pub stdout: String,
+}
+
+pub trait Effects: Send {
+    fn send(&mut self, out: Outgoing) -> impl Future<Output = Result<Sent, String>> + Send;
+
+    fn store_get(
+        &mut self,
+        store: &str,
+        key: &str,
+    ) -> impl Future<Output = Result<Option<Record>, String>> + Send;
+
+    fn store_put(
+        &mut self,
+        store: &str,
+        key: &str,
+        record: Record,
+    ) -> impl Future<Output = Result<(), String>> + Send;
+
+    fn store_delete(
+        &mut self,
+        store: &str,
+        key: &str,
+    ) -> impl Future<Output = Result<(), String>> + Send;
+
+    /// Records whose fields equal every filter.
+    fn store_search(
+        &mut self,
+        store: &str,
+        filters: &[(String, String)],
+    ) -> impl Future<Output = Result<Vec<Record>, String>> + Send;
+
+    fn run(
+        &mut self,
+        call: ScriptCall,
+    ) -> impl Future<Output = Result<ScriptResult, String>> + Send;
+}
