@@ -77,7 +77,12 @@ fn search_by_fields_in_first_saved_order() {
         )
         .unwrap();
 
-    let names = |found: Vec<Record>| found.iter().map(|r| r["nome"].clone()).collect::<Vec<_>>();
+    let names = |found: Vec<(String, Record)>| {
+        found
+            .iter()
+            .map(|(_, r)| r["nome"].clone())
+            .collect::<Vec<_>>()
+    };
     assert_eq!(
         names(store.search("rpg", "p", &[]).unwrap()),
         ["C2", "A", "B"]
@@ -258,4 +263,19 @@ fn a_database_from_an_unreleased_build_keeps_its_tables() {
     let store = Store::setup(conn).unwrap();
     assert_eq!(store.poll("nada").unwrap(), None);
     assert_eq!(store.sent_by("nada").unwrap(), None);
+}
+
+#[test]
+fn search_gives_each_key_and_filters_by_it() {
+    let store = Store::open_in_memory().unwrap();
+    store
+        .put("b", "t", "K1", &record(&[("texto", "leite")]))
+        .unwrap();
+    store
+        .put("b", "t", "K2", &record(&[("texto", "pão")]))
+        .unwrap();
+    let all = store.search("b", "t", &[]).unwrap();
+    assert_eq!(all[0].0, "K1");
+    let one = store.search("b", "t", &filter("key", "K2")).unwrap();
+    assert_eq!(one, [("K2".to_owned(), record(&[("texto", "pão")]))]);
 }

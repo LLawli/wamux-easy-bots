@@ -987,7 +987,12 @@ impl Parser {
             else {
                 continue;
             };
-            if fields.iter().any(|(f, _)| *f == field) {
+            if field == "key" {
+                self.err(
+                    entry_span(e.args[0]),
+                    "`key` is the record's own key (read it as `{{r.key}}`); name the field differently",
+                );
+            } else if fields.iter().any(|(f, _)| *f == field) {
                 self.err(
                     node_span(child),
                     format!("field `{field}` appears more than once"),

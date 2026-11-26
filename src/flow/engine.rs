@@ -462,7 +462,7 @@ impl<E: Effects> Run<'_, E> {
                     .iter()
                     .map(|(name, value)| (name.clone(), self.render(value, &cur.vars)))
                     .collect();
-                let key = self.render(key, &cur.vars);
+                let key = record_key("save", store, key, self.render(key, &cur.vars))?;
                 self.fx.store_put(store, &key, record).await?;
             }
             Action::Search {
@@ -475,11 +475,20 @@ impl<E: Effects> Run<'_, E> {
                     .map(|(field, value)| (field.clone(), self.render(value, &cur.vars)))
                     .collect();
                 let found = self.fx.store_search(store, &filters).await?;
-                let list = Value::List(found.into_iter().map(Value::Record).collect());
+                // `key` is the record's own key, read as `{{r.key}}`.
+                let list = Value::List(
+                    found
+                        .into_iter()
+                        .map(|(key, mut record)| {
+                            record.insert("key".to_owned(), key);
+                            Value::Record(record)
+                        })
+                        .collect(),
+                );
                 cur.vars.insert(into.clone(), list);
             }
             Action::Delete { store, key } => {
-                let key = self.render(key, &cur.vars);
+                let key = record_key("delete", store, key, self.render(key, &cur.vars))?;
                 self.fx.store_delete(store, &key).await?;
             }
             Action::Run { script, into } => self.run_script(script, into.as_deref(), cur).await?,
@@ -552,7 +561,12 @@ impl<E: Effects> Run<'_, E> {
                     *ignore_case,
                 ),
                 Condition::Stored { store, key } => {
+                    // No record has an empty key; an event with no sender
+                    // (`{{sender.lid}}` empty) simply has nothing stored.
                     let key = self.render(key, vars);
+                    if key.trim().is_empty() {
+                        return Ok(false);
+                    }
                     Ok(self.fx.store_get(store, &key).await?.is_some())
                 }
                 Condition::Run(argv) => {
@@ -594,6 +608,30 @@ impl<E: Effects> Run<'_, E> {
     fn render(&self, template: &Template, vars: &BTreeMap<String, Value>) -> String {
         render(template, self.ctx, vars)
     }
+}
+
+/// A record key, refused when it came out empty: a record under an empty key
+/// is one nothing can find, and a `delete` of it removes the wrong one.
+fn record_key(
+    action: &str,
+    store: &str,
+    template: &Template,
+    key: String,
+) -> Result<String, String> {
+    if key.trim().is_empty() {
+        let written: String = template
+            .parts()
+            .iter()
+            .map(|p| match p {
+                Part::Text(t) => t.clone(),
+                Part::Path(path) => format!("{{{{{path}}}}}"),
+            })
+            .collect();
+        return Err(format!(
+            "`{action}` in store `{store}`: key=\"{written}\" came out empty"
+        ));
+    }
+    Ok(key)
 }
 
 fn render(template: &Template, ctx: &Context, vars: &BTreeMap<String, Value>) -> String {

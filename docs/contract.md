@@ -136,6 +136,23 @@ A named collection of records. A record is a set of fields under a key.
 and reads the whole store. Stores live in the process's SQLite database and
 belong to the bot: another bot cannot read them.
 
+The key is how a record is found again. One record per person:
+`key="{{sender.lid}}"`. Many records, each its own: `key="{{message.id}}"`
+(the id of the message that started the run, unique). A record found by
+`search` carries its key as `{{r.key}}`, which is how a flow changes or
+deletes the record it found:
+
+```kdl
+search "tarefas" texto="{{texto}}" into="achadas"
+for each="t" in="achadas" {
+    delete "tarefas" key="{{t.key}}"
+}
+```
+
+`key` is therefore not a field name. A `save` or `delete` whose key comes out
+empty fails the run (it would save a record nothing can find); `stored=` with
+an empty key is false.
+
 ## `presence`
 
 ```kdl
@@ -242,7 +259,7 @@ entry in the event table of the code, its template variables, and a line here.
 | `poll "<question>" into="<var>" [multiple=#true] { option "<text>" ... }` | Sends a poll and waits for this person's vote: the option chosen, or the list of them with `multiple`. Taking a vote back keeps it waiting. |
 | `set "<var>" "<value>"` | Sets a flow variable. |
 | `save "<store>" key="<key>" { field "<name>" "<value>" ... }` | Writes a record, replacing the one under that key. |
-| `search "<store>" [<field>="<value>" ...] into="<var>"` | Finds records whose fields equal the values. |
+| `search "<store>" [<field>="<value>" ...] into="<var>"` | Finds records whose fields equal the values (`key=` matches the key), in the order they were first saved. Each record has its fields and `key`. |
 | `delete "<store>" key="<key>"` | Removes a record. |
 | `run "<program>" "<arg>" ... [into="<var>"] [output="text"] [timeout="<dur>"]` | Runs a script. With `into`, its stdout goes to a variable; without it, its output is sent. |
 | `stop` | Ends the run and releases the position in the flow. |

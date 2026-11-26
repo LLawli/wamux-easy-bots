@@ -80,12 +80,21 @@ impl Effects for Fake {
         &mut self,
         store: &str,
         filters: &[(String, String)],
-    ) -> impl Future<Output = Result<Vec<Record>, String>> + Send {
+    ) -> impl Future<Output = Result<Vec<(String, Record)>, String>> + Send {
         let found = self
             .stores
             .iter()
-            .filter(|((s, _), r)| s == store && filters.iter().all(|(f, v)| r.get(f) == Some(v)))
-            .map(|(_, r)| r.clone())
+            .filter(|((s, k), r)| {
+                s == store
+                    && filters.iter().all(|(f, v)| {
+                        if f == "key" {
+                            k == v
+                        } else {
+                            r.get(f) == Some(v)
+                        }
+                    })
+            })
+            .map(|((_, k), r)| (k.clone(), r.clone()))
             .collect();
         ready(Ok(found))
     }
@@ -463,4 +472,35 @@ async fn reply_and_send_carry_their_name() {
     run(&bot, &mut fx).await;
     assert_eq!(fx.sent[0].name.as_deref(), Some("menu"));
     assert_eq!(fx.sent[1].name, None);
+}
+
+#[tokio::test]
+async fn a_found_record_carries_its_key() {
+    // The to-do case: find a record, then change or delete that one.
+    let bot = bot(
+        "save \"s\" key=\"{{message.id}}\" { field \"texto\" \"leite\" }\nsearch \"s\" texto=\"leite\" into=\"achadas\"\nfor each=\"t\" in=\"achadas\" {\n save \"s\" key=\"{{t.key}}\" { field \"texto\" \"leite\"; field \"feito\" \"sim\" }\n}\nsearch \"s\" into=\"todas\"\nreply \"{{todas.count}} {{todas.0.key}} {{todas.0.feito}}\"",
+    );
+    let mut fx = Fake::default();
+    let (_, outcome) = run(&bot, &mut fx).await;
+    assert_eq!(outcome, Outcome::Done);
+    assert_eq!(fx.texts(), ["1 IN1 sim"]);
+}
+
+#[tokio::test]
+async fn an_empty_key_fails_the_run_instead_of_saving_junk() {
+    let saving = bot("set \"nada\" \"\"\nsave \"s\" key=\"{{nada}}\" { field \"x\" \"1\" }");
+    let mut fx = Fake::default();
+    let (_, outcome) = run(&saving, &mut fx).await;
+    assert_eq!(
+        outcome,
+        Outcome::Failed("`save` in store `s`: key=\"{{nada}}\" came out empty".into())
+    );
+    assert!(fx.stores.is_empty());
+
+    let lookup = bot(
+        "set \"nada\" \"\"\nif stored=\"s\" key=\"{{nada}}\" { reply \"tem\" }\nelse { reply \"não tem\" }",
+    );
+    let mut fx = Fake::default();
+    run(&lookup, &mut fx).await;
+    assert_eq!(fx.texts(), ["não tem"]);
 }

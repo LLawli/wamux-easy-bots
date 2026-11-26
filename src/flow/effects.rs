@@ -90,12 +90,12 @@ pub trait Effects: Send {
         key: &str,
     ) -> impl Future<Output = Result<(), String>> + Send;
 
-    /// Records whose fields equal every filter.
+    /// Records whose fields equal every filter, each with its key.
     fn store_search(
         &mut self,
         store: &str,
         filters: &[(String, String)],
-    ) -> impl Future<Output = Result<Vec<Record>, String>> + Send;
+    ) -> impl Future<Output = Result<Vec<(String, Record)>, String>> + Send;
 
     fn run(
         &mut self,

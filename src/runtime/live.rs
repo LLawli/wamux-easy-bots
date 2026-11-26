@@ -158,7 +158,7 @@ impl Effects for Live<'_> {
         &mut self,
         store: &str,
         filters: &[(String, String)],
-    ) -> impl Future<Output = Result<Vec<Record>, String>> + Send {
+    ) -> impl Future<Output = Result<Vec<(String, Record)>, String>> + Send {
         let (store, filters) = (store.to_owned(), filters.to_vec());
         self.blocking(move |s, bot| s.search(bot, &store, &filters))
     }

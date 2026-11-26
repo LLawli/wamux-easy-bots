@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A record found by `search` carries its key (`{{r.key}}`), so a flow can
+  change or delete the record it found; before, the key read as empty, and a
+  `save`/`delete` with an empty key silently wrote or removed the wrong
+  record. An empty key now fails the run.
+
 ### Added
 
 - The bot file format: one KDL file per bot, with access rules, per-person

@@ -199,30 +199,41 @@ impl Store {
         Ok(())
     }
 
-    /// Records whose fields equal every filter, in the order they were
-    /// first saved.
+    /// Records whose fields equal every filter, with their keys, in the
+    /// order they were first saved. A filter on `key` matches the key itself.
     pub fn search(
         &self,
         bot: &str,
         store: &str,
         filters: &[(String, String)],
-    ) -> Result<Vec<Record>, StoreError> {
-        // The same expression as the index, so SQLite uses it.
+    ) -> Result<Vec<(String, Record)>, StoreError> {
         let mut conditions = String::new();
         for (i, (field, _)) in filters.iter().enumerate() {
+            let column = if field == "key" {
+                "key".to_owned()
+            } else {
+                // The same expression as the index, so SQLite uses it.
+                field_expr(field)
+            };
             // Writing to a String cannot fail.
-            let _ = write!(conditions, " AND {} = ?{}", field_expr(field), i + 3);
+            let _ = write!(conditions, " AND {column} = ?{}", i + 3);
         }
         let sql = format!(
-            "SELECT data FROM records WHERE bot = ?1 AND store = ?2{conditions} ORDER BY rowid"
+            "SELECT key, data FROM records WHERE bot = ?1 AND store = ?2{conditions} ORDER BY rowid"
         );
         let values = [bot, store]
             .into_iter()
             .chain(filters.iter().map(|(_, v)| v.as_str()));
         let conn = self.conn();
         let mut statement = conn.prepare(&sql)?;
-        let rows = statement.query_map(params_from_iter(values), |r| r.get::<_, String>(0))?;
-        rows.map(|data| Ok(serde_json::from_str(&data?)?)).collect()
+        let rows = statement.query_map(params_from_iter(values), |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        rows.map(|row| {
+            let (key, data) = row?;
+            Ok((key, serde_json::from_str(&data)?))
+        })
+        .collect()
     }
 
     /// Remembers which bot sent a message, and the name it gave it, so a

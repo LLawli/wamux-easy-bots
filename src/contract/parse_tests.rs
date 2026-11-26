@@ -477,3 +477,13 @@ fn reaction_handlers_pick_their_messages() {
     );
     ok(&bot("on \"reaction\" { reply \"{{reaction.message}}\" }"));
 }
+
+#[test]
+fn key_is_not_a_field_name() {
+    has_error(
+        &bot(
+            "store \"s\" { }\ncommands { command \"c\" { save \"s\" key=\"k\" { field \"key\" \"x\" } } }",
+        ),
+        "`key` is the record's own key",
+    );
+}
