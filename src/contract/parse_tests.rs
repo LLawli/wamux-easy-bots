@@ -487,3 +487,17 @@ fn key_is_not_a_field_name() {
         "`key` is the record's own key",
     );
 }
+
+#[test]
+fn command_variables_only_inside_a_command() {
+    ok(&command("reply \"{{command.name}} {{command.args}}\""));
+    has_error(
+        &bot("flow { reply \"{{command.args}}\" }"),
+        "only exists inside a `command`",
+    );
+    has_error(
+        &command("reply \"{{command.arg}}\""),
+        "did you mean `command.args`",
+    );
+    has_error(&command("set \"command\" \"x\""), "built-in name");
+}

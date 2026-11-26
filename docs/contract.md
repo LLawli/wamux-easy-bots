@@ -180,7 +180,12 @@ commands prefix="!" {
 ```
 
 The first word after the prefix picks the command, ignoring case (phone
-keyboards capitalize the first letter, so `!Cadastro` is `!cadastro`). `unknown` decides what an
+keyboards capitalize the first letter, so `!Cadastro` is `!cadastro`).
+Inside a command, `{{command.args}}` is the rest of the message, and
+`{{command.name}}` the command as written: `!anota comprar pão` gives
+`anota` and `comprar pão`. Both keep their value for the whole run, after an
+`ask` too. `{{message.text}}` is the whole message, prefix and command
+included. `unknown` decides what an
 unrecognized command gets; a message without the prefix is ignored, unless it
 answers a waiting `ask` or `poll`. The default for `unknown` is `ignore`.
 
@@ -345,6 +350,7 @@ Any string may contain `{{path}}`, replaced when the action runs. To write
 | `presence.jid`, `presence.online`, `presence.state` | On `presence` |
 | `receipt.type`, `receipt.message-ids` | On `receipt` |
 | `call.from`, `call.action` | On `call` |
+| `command.name`, `command.args` | Inside a `command`: the command as written and the text after it |
 | `bot.name`, `bot.account` | The bot itself |
 | `<var>`, `<var>.<field>`, `<var>.count` | Flow variables, records and lists |
 

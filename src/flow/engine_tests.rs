@@ -504,3 +504,32 @@ async fn an_empty_key_fails_the_run_instead_of_saving_junk() {
     run(&lookup, &mut fx).await;
     assert_eq!(fx.texts(), ["não tem"]);
 }
+
+#[tokio::test]
+async fn a_command_reads_its_arguments_even_after_an_ask() {
+    use super::{command_vars, start_with};
+    let source = "bot \"t\" { account \"a\"; listen { dm }; commands prefix=\"hb2/\" { command \"c\" { ask \"Certeza?\" into=\"r\"; reply \"{{command.name}}: [{{command.args}}] {{r}}\" } } }";
+    let bot = parse(source).unwrap();
+    let vars = command_vars(&bot, "  hb2/c  30 graus ").unwrap();
+    let mut fx = Fake::default();
+    let (cursor, _) = start_with(
+        &bot,
+        Root::Command(0),
+        vars,
+        &ctx("hb2/c 30 graus"),
+        &mut fx,
+    )
+    .await;
+    // Saved and loaded between messages, as the runtime does.
+    let mut cursor: crate::flow::Cursor =
+        serde_json::from_str(&serde_json::to_string(&cursor).unwrap()).unwrap();
+    answer(&bot, &mut cursor, "sim", &mut fx).await;
+    assert_eq!(fx.texts(), ["Certeza?", "c: [30 graus] sim"]);
+
+    let bare = command_vars(&bot, "hb2/c").unwrap();
+    assert_eq!(
+        bare["command"].get(&["args".to_owned()]),
+        Some(Value::text(""))
+    );
+    assert_eq!(command_vars(&bot, "sem prefixo"), None);
+}

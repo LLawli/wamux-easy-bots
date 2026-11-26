@@ -128,13 +128,19 @@ const MAX_POLL_OPTIONS: usize = 12;
 struct VarScope {
     vars: HashSet<String>,
     events: Vec<EventKind>,
+    /// Inside a `command`, where `{{command.name}}` and `{{command.args}}` exist.
+    command: bool,
 }
+
+/// The fields of `{{command.*}}`.
+const COMMAND_FIELDS: &[&str] = &["name", "args"];
 
 impl VarScope {
     fn new(events: Vec<EventKind>) -> Self {
         Self {
             vars: HashSet::new(),
             events,
+            command: false,
         }
     }
 
@@ -615,6 +621,7 @@ impl Parser {
         };
         let children = self.children(node, usage)?;
         let mut scope = VarScope::new(vec![EventKind::Message]);
+        scope.command = true;
         let body = self.block(Some(children), &mut scope);
         Some(Command {
             name: command_name?,
@@ -1706,6 +1713,12 @@ fn combine(kind: &str, conditions: Vec<Condition>) -> Condition {
 fn check_path(path: &Path, scope: &VarScope) -> Result<(), String> {
     let root = path.root();
     let field = path.segments[1..].join(".");
+    if root == "command" {
+        if !scope.command {
+            return Err(format!("`{{{{{path}}}}}` only exists inside a `command`"));
+        }
+        return check_field(path, root, &field, COMMAND_FIELDS);
+    }
     if let Some((_, fields)) = BASE_ROOTS.iter().find(|(r, _)| *r == root) {
         return check_field(path, root, &field, fields);
     }
@@ -1758,7 +1771,9 @@ fn is_name(s: &str) -> bool {
 }
 
 fn is_reserved(var: &str) -> bool {
-    BASE_ROOTS.iter().any(|(r, _)| *r == var) || EVENT_ROOTS.iter().any(|(r, _, _)| *r == var)
+    var == "command"
+        || BASE_ROOTS.iter().any(|(r, _)| *r == var)
+        || EVENT_ROOTS.iter().any(|(r, _, _)| *r == var)
 }
 
 fn describe(value: &KdlValue) -> &'static str {

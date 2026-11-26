@@ -9,8 +9,8 @@ use crate::contract::Bot;
 use crate::contract::model::{AnswerMode, EventKind, Forward, Handler, Unknown};
 use crate::event::{Event, EventBody, PollVote};
 use crate::flow::engine::{
-    entry_for_event, entry_for_message, entry_for_reaction, render_plain, resume, script_messages,
-    start,
+    command_vars, entry_for_event, entry_for_message, entry_for_reaction, render_plain, resume,
+    script_messages, start, start_with,
 };
 use crate::flow::{
     Awaiting, Context, Cursor, Effects, Entry, Outcome, Outgoing, ScriptCall, Value,
@@ -141,7 +141,8 @@ async fn on_message(
     match entry {
         Entry::Run(root) => {
             debug!("bot `{}`: runs {}", bot.name, describe(bot, root));
-            let (cursor, outcome) = start(bot, root, ctx, live).await;
+            let vars = command_vars(bot, &text).unwrap_or_default();
+            let (cursor, outcome) = start_with(bot, root, vars, ctx, live).await;
             save(live, position, &cursor, outcome).await;
         }
         Entry::Reply(reply) => {

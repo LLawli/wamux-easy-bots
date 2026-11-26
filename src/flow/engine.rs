@@ -159,6 +159,24 @@ pub fn entry_for_message(bot: &Bot, text: &str) -> Entry {
     }
 }
 
+/// `{{command.name}}` and `{{command.args}}` for a message that runs a
+/// command: the command as written, and the text after it (`hb2/c 30` gives
+/// `c` and `30`). `None` when the bot has no commands or the text has no
+/// prefix.
+pub fn command_vars(bot: &Bot, text: &str) -> Option<BTreeMap<String, Value>> {
+    let Some(Handler::Commands(commands)) = &bot.handler else {
+        return None;
+    };
+    let rest = text.trim_start().strip_prefix(commands.prefix.as_str())?;
+    let (name, args) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+    let fields: Record = [
+        ("name".to_owned(), name.to_owned()),
+        ("args".to_owned(), args.trim().to_owned()),
+    ]
+    .into();
+    Some([("command".to_owned(), Value::Record(fields))].into())
+}
+
 /// The `on` handler of this bot for an event kind.
 pub fn entry_for_event(bot: &Bot, kind: EventKind) -> Option<Root> {
     bot.on.iter().position(|h| h.event == kind).map(Root::On)
@@ -190,10 +208,23 @@ pub async fn start<E: Effects>(
     ctx: &Context,
     fx: &mut E,
 ) -> (Cursor, Outcome) {
+    start_with(bot, root, BTreeMap::new(), ctx, fx).await
+}
+
+/// Starts a run with variables already set, such as `command` for a
+/// command's name and arguments. They are kept in the position, so they
+/// still read the same after an `ask`.
+pub async fn start_with<E: Effects>(
+    bot: &Bot,
+    root: Root,
+    vars: BTreeMap<String, Value>,
+    ctx: &Context,
+    fx: &mut E,
+) -> (Cursor, Outcome) {
     let mut cursor = Cursor {
         root,
         frames: vec![Frame::block(Vec::new())],
-        vars: BTreeMap::new(),
+        vars,
         waiting: None,
     };
     let outcome = Run { bot, ctx, fx }.drive(&mut cursor).await;
