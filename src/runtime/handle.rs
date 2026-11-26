@@ -382,6 +382,8 @@ async fn run_forward(bot: &Bot, forward: &Forward, ctx: &Context, live: &mut Liv
             .map(|t| render_plain(t, ctx))
             .collect(),
         timeout: forward.script.timeout,
+        // A forwarded event has no flow around it.
+        vars: std::collections::BTreeMap::new(),
     };
     let program = call.argv.first().cloned().unwrap_or_default();
     let timeout = call.timeout;

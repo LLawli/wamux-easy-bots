@@ -566,7 +566,12 @@ impl<E: Effects> Run<'_, E> {
     ) -> Result<(String, ScriptResult), String> {
         let argv: Vec<String> = argv.iter().map(|t| self.render(t, vars)).collect();
         let program = argv.first().cloned().unwrap_or_default();
-        let result = self.fx.run(ScriptCall { argv, timeout }).await?;
+        let call = ScriptCall {
+            argv,
+            timeout,
+            vars: vars.clone(),
+        };
+        let result = self.fx.run(call).await?;
         if result.status.is_none() {
             return Err(stopped(&program, timeout));
         }

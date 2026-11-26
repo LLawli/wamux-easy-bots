@@ -364,12 +364,44 @@ after `run` is exactly one argument, so a message can never become a command.
 It receives:
 
 - the arguments, with templates filled in;
-- the whole event as one JSON object on stdin;
+- the whole event as one JSON object on stdin (below);
 - the common fields in the environment: `WAMUX_BOT`, `WAMUX_EVENT`,
   `WAMUX_CHAT`, `WAMUX_SENDER_LID`, `WAMUX_SENDER_PHONE`, `WAMUX_SENDER_NAME`,
   `WAMUX_MESSAGE_ID`, `WAMUX_TEXT`.
 
 A run that exceeds `timeout` (default `30s`) is killed and counts as failed.
+It runs in the directory of the bot file, where a relative program
+(`./pode-sair.sh`) is looked for.
+
+### stdin
+
+The event as one object: `event` (its kind, as `on` writes it), the
+[template variables](#templates) of that event nested by their dots, and
+`vars`, the flow's variables at that point (empty for `forward`, which has
+no flow). A message:
+
+```json
+{
+  "event": "message",
+  "bot": { "name": "cadastro-rpg", "account": "acc-uuid" },
+  "chat": { "jid": "40704260722712@lid", "kind": "dm" },
+  "sender": { "lid": "40704260722712@lid", "phone": "556195950494", "name": "Luka" },
+  "message": {
+    "id": "3EB0A36B...", "text": "!lista", "full-text": "!lista",
+    "mentions": [], "quoted": { "id": "3EB0..." }
+  },
+  "vars": {
+    "nome": "Aragorn",
+    "todos": [ { "key": "40704260722712@lid", "nome": "Aragorn", "classe": "Mago" } ]
+  }
+}
+```
+
+Other events carry `reaction` (`emoji`, `target-id`, `message`), `vote`
+(`options`), `presence` (`jid`, `online`, `state`), `receipt` (`type`,
+`message-ids`) or `call` (`from`, `action`) in place of `message`. A field
+WhatsApp did not send is absent or empty. Inside a command, `vars.command`
+holds `name` and `args`.
 
 ### Exit status
 

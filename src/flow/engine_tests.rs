@@ -533,3 +533,25 @@ async fn a_command_reads_its_arguments_even_after_an_ask() {
     );
     assert_eq!(command_vars(&bot, "sem prefixo"), None);
 }
+
+#[tokio::test]
+async fn a_script_gets_the_flows_variables() {
+    let bot = bot("set \"n\" \"7\"\nsearch \"s\" into=\"todos\"\nrun \"./media.py\" into=\"m\"");
+    let mut fx = Fake::default();
+    fx.stores.insert(
+        ("s".into(), "K1".into()),
+        Record::from([("nota".to_owned(), "9".to_owned())]),
+    );
+    fx.script(Some(0), "9");
+    run(&bot, &mut fx).await;
+    let vars = &fx.calls[0].vars;
+    assert_eq!(vars["n"], Value::text("7"));
+    assert_eq!(
+        vars["todos"].get(&["0".into(), "nota".into()]),
+        Some(Value::text("9"))
+    );
+    assert_eq!(
+        vars["todos"].get(&["0".into(), "key".into()]),
+        Some(Value::text("K1"))
+    );
+}

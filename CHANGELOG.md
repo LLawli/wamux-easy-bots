@@ -29,6 +29,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in a row arrive in order; scripts run without a shell; waiting positions
   expire.
 - `wamux-easy-bots check` checks bot files without running them.
+- A script started by `run` gets the flow's variables in its stdin, under
+  `vars` (lists from `search` included, each record with its `key`), so it
+  can work on what the flow found. docs/contract.md now shows the stdin
+  object.
 - `{{command.args}}` and `{{command.name}}`: the text after a command and
   the command itself, so `!anota comprar pão` needs no `ask`.
 - `on "reaction"` takes reactions to the bot's own messages only, and a

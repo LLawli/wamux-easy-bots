@@ -130,6 +130,7 @@ mod tests {
         ScriptCall {
             argv: argv.iter().map(|s| (*s).to_owned()).collect(),
             timeout: Duration::from_millis(timeout_ms),
+            vars: std::collections::BTreeMap::new(),
         }
     }
 

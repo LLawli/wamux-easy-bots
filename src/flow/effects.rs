@@ -5,7 +5,9 @@
 use std::future::Future;
 use std::time::Duration;
 
-use super::value::Record;
+use std::collections::BTreeMap;
+
+use super::value::{Record, Value};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OutBody {
@@ -57,6 +59,8 @@ pub struct Sent {
 pub struct ScriptCall {
     pub argv: Vec<String>,
     pub timeout: Duration,
+    /// The flow's variables where the script runs, for its stdin.
+    pub vars: BTreeMap<String, Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

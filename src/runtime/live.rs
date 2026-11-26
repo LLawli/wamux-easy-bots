@@ -170,7 +170,7 @@ impl Effects for Live<'_> {
         let setting = script::Setting {
             dir: self.dir.clone(),
             env: self.ctx.env(),
-            stdin: self.ctx.to_json().to_string(),
+            stdin: self.ctx.to_json(&call.vars).to_string(),
         };
         let bot = self.bot_name.to_owned();
         async move {

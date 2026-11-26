@@ -133,11 +133,15 @@ impl Context {
         &self.builtins
     }
 
-    /// The whole event as one JSON object, for a script's stdin:
-    /// `{"event": "message", "sender": {"lid": ...}, "message": {...}}`.
-    pub fn to_json(&self) -> serde_json::Value {
+    /// The whole event as one JSON object, for a script's stdin, with the
+    /// flow's variables under `vars`:
+    /// `{"event": "message", "sender": {"lid": ...}, "message": {...}, "vars": {...}}`.
+    pub fn to_json(&self, vars: &BTreeMap<String, Value>) -> serde_json::Value {
         let mut root = serde_json::Map::new();
         root.insert("event".into(), self.kind.into());
+        let vars: serde_json::Map<String, serde_json::Value> =
+            vars.iter().map(|(k, v)| (k.clone(), json(v))).collect();
+        root.insert("vars".into(), vars.into());
         for (path, value) in &self.builtins {
             let parts: Vec<&str> = path.split('.').collect();
             insert_path(&mut root, &parts, json(value));
@@ -268,11 +272,18 @@ mod tests {
         assert_eq!(get("bot.name").as_deref(), Some("rpg"));
         assert_eq!(ctx.chat, "g@g.us");
 
-        let json = ctx.to_json();
+        let json = ctx.to_json(&BTreeMap::new());
         assert_eq!(json["event"], "message");
         assert_eq!(json["sender"]["name"], "Ana");
         assert_eq!(json["message"]["quoted"]["id"], "Q1");
         assert_eq!(json["message"]["mentions"], serde_json::json!([]));
+        let vars = BTreeMap::from([(
+            "todos".to_owned(),
+            Value::List(vec![Value::Record(
+                [("nota".to_owned(), "9".to_owned())].into(),
+            )]),
+        )]);
+        assert_eq!(ctx.to_json(&vars)["vars"]["todos"][0]["nota"], "9");
         let env = ctx.env();
         assert!(env.contains(&("WAMUX_EVENT".into(), "message".into())));
         assert!(env.contains(&("WAMUX_TEXT".into(), "!cadastro".into())));
