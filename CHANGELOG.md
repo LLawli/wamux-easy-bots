@@ -6,3 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+### Added
+
+- The bot file format: one KDL file per bot, with access rules, per-person
+  flow state, stores, commands, events, conditions, loops and scripts
+  ([docs/contract.md](docs/contract.md)). Loading a file reports every problem
+  with its line and column, and suggests the closest name for a typo.
+- Two example bots in `examples/`: a registration flow written in the file,
+  and the same flow inside a script.

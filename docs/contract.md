@@ -1,0 +1,344 @@
+# The bot contract
+
+A bot is one [KDL v2](https://kdl.dev) file. This document is the reference
+for what that file may contain and what each part means. The examples in
+`examples/` are the contract's acceptance tests: every change here keeps them
+loading.
+
+```kdl
+bot "cadastro-rpg" {
+    account "principal"
+    listen { group "120363000000000001@g.us" trigger=mention-or-reply }
+    commands prefix="!" {
+        command "ping" { reply "pong" }
+    }
+}
+```
+
+KDL notes that matter here:
+
+- Booleans are `#true` and `#false`.
+- A node takes one `{ }` block. That is why `else-if` and `else` start on a
+  line of their own after the `}` of the `if`, and why `if all` carries its
+  body in a `then { }` child.
+- `;` separates nodes on one line: `{ reply "x"; stop }`.
+- `/-` comments out the next node, with everything inside it.
+
+## `bot`
+
+`bot "<name>" { ... }`, one per file. The name is lowercase letters, digits and
+`-`, and is unique among the bots the process runs.
+
+| Child | Required | Meaning |
+|---|---|---|
+| `account "<ref>"` | yes | The wamux account the bot speaks through (its uuid or external ref). |
+| `listen { }` | yes | Which conversations reach the bot, and when. |
+| `memory <mode> { }` | no | Who owns a position in the flow. Default `per-user`. |
+| `store "<name>" { }` | no, repeatable | Data the bot keeps and searches. |
+| `presence { }` | no | Contacts whose online status the bot follows. |
+| `commands { }`, `flow { }` or `forward { }` | at most one | What the bot does with an accepted message. |
+| `events "<event>" ...` | no | With `forward` only: the events handed to the script. |
+| `on "<event>" { }` | no, repeatable | What the bot does with other events. |
+
+A bot handles something: it has one of `commands`, `flow` or `forward`, or at
+least one `on`.
+
+Several bots may share one account. Each message is offered to every bot on
+that account; `listen` decides which of them take it.
+
+## `listen`
+
+```kdl
+listen {
+    group "120363000000000001@g.us" trigger=mention-or-reply
+    groups trigger=mention            // every group
+    contact "5561999990000"           // this person, in private
+    dm                                // every private conversation
+    answers trigger
+}
+```
+
+`group`, `groups`, `contact` and `dm` each accept a `trigger`:
+
+| `trigger` | The message is accepted when |
+|---|---|
+| `all` | always |
+| `mention` | it mentions the bot's account |
+| `reply` | it quotes a message this bot sent |
+| `mention-or-reply` | either of the above |
+
+The default is `all` for `contact` and `dm`, `mention-or-reply` for `group`
+and `groups`. A conversation matched by more than one line uses the most
+specific one: `contact` over `dm`, `group` over `groups`.
+
+`answers` sets how an `ask` or `poll` waiting on a person is answered, for the
+whole bot (an `ask` may override it with `answer=`):
+
+| `answers` | The person's next message answers it when |
+|---|---|
+| `trigger` (default) | it would be accepted by the trigger above |
+| `reply` | it quotes the question |
+| `any` | always: any message from that person in that conversation |
+
+`any` makes group conversations natural (nobody has to mention the bot to
+answer) at the cost of taking a side remark as the answer. That trade-off is
+the bot author's.
+
+Messages this process sent (from any of its bots) are never offered to a bot.
+Without that, two bots on one account answer each other forever.
+
+## `memory`
+
+```kdl
+memory per-user {
+    expire-after "15m" reply="Cadastro cancelado por falta de resposta."
+}
+```
+
+| Mode | One position in the flow for |
+|---|---|
+| `per-user` | each person in each conversation |
+| `per-chat` | each conversation |
+| `shared` | the whole bot |
+
+Events that share a position are handled one at a time, in arrival order.
+Events with different positions run in parallel, so two people registering in
+the same group never see each other's flow.
+
+`expire-after` drops a position that has waited longer than the duration
+(`30s`, `15m`, `2h`, `1d`), sending `reply` when given.
+
+## `store`
+
+```kdl
+store "personagens" {
+    index "nome"
+}
+```
+
+A named collection of records. A record is a set of fields under a key.
+`index` makes a field fast to search; searching a field without an index works
+and reads the whole store. Stores live in the process's SQLite database and
+belong to the bot: another bot cannot read them.
+
+## `presence`
+
+```kdl
+presence {
+    contact "5561999990000"
+}
+on "presence" {
+    if "{{presence.online}}" equals="true" { send "Bom dia!" to="{{presence.jid}}" }
+}
+```
+
+The process keeps one subscription per contact across all bots, subscribing
+when the first bot needs a contact and unsubscribing when the last one stops
+needing it.
+
+## What the bot does with a message
+
+### `commands`
+
+```kdl
+commands prefix="!" {
+    unknown reply="Não conheço esse comando."   // or: unknown ignore
+    command "cadastro" alias="registrar" { ... }
+}
+```
+
+The first word after the prefix picks the command. `unknown` decides what an
+unrecognized command gets; a message without the prefix is ignored, unless it
+answers a waiting `ask` or `poll`. The default for `unknown` is `ignore`.
+
+### `flow`
+
+```kdl
+flow {
+    run "python3" "llm.py" "{{message.text}}"
+}
+```
+
+For bots that are not command-driven: every accepted message runs the flow,
+unless it answers a waiting `ask` or `poll`, in which case the flow resumes
+there.
+
+### `forward`
+
+```kdl
+events "message" "reaction"
+forward {
+    run "python3" "cadastro.py" "{{sender.lid}}" "{{message.text}}"
+    timeout "10s"
+    output "json"
+    on-error reply="Algo deu errado."
+}
+```
+
+Every accepted event listed in `events` (default: `"message"`) runs the script.
+The script keeps its own state; the bot only filters and delivers. `on-error`
+is `ignore` (the default) or `reply="<text>"`. See [Scripts](#scripts).
+
+## `on`
+
+```kdl
+on "reaction" { if "{{reaction.emoji}}" equals="❤️" { react "🙏" } }
+on "call" { send "Não atendo ligações." }
+```
+
+Events: `message`, `receipt`, `presence`, `reaction`, `poll-vote`, `call`.
+Mentions and replies are not separate events: they are properties of a
+`message` (`message.mentions`, `message.quoted.id`). A new event kind is one
+entry in the event table of the code, its template variables, and a line here.
+
+## Actions
+
+| Action | Effect |
+|---|---|
+| `reply "<text>"` | Sends to the conversation, quoting the message that started the run. |
+| `send "<text>" [to="<jid>"]` | Sends without quoting, to the conversation or to `to`. |
+| `react "<emoji>"` | Reacts to the message that started the run. |
+| `ask "<text>" into="<var>" [answer=...] [timeout="<dur>"]` | Sends the question and waits for the person's answer. |
+| `poll "<question>" into="<var>" [multiple=#true] { option "<text>" ... }` | Sends a poll and waits for this person's vote. |
+| `set "<var>" "<value>"` | Sets a flow variable. |
+| `save "<store>" key="<key>" { field "<name>" "<value>" ... }` | Writes a record, replacing the one under that key. |
+| `search "<store>" [<field>="<value>" ...] into="<var>"` | Finds records whose fields equal the values. |
+| `delete "<store>" key="<key>"` | Removes a record. |
+| `run "<program>" "<arg>" ... [into="<var>"] [output="text"] [timeout="<dur>"]` | Runs a script. With `into`, its stdout goes to a variable; without it, its output is sent. |
+| `stop` | Ends the run and releases the position in the flow. |
+| `if`, `else-if`, `else`, `while`, `for` | See [Control flow](#control-flow). |
+
+Messages a run sends are delivered in order: each one is sent only after the
+WhatsApp server acknowledged the previous one.
+
+## Control flow
+
+```kdl
+if "{{idade}}" gte=18 {
+    reply "Pode entrar."
+}
+else-if "{{idade}}" gte=16 {
+    reply "Só com responsável."
+}
+else {
+    reply "Não pode."
+}
+
+while "{{nome}}" not-matches="^[A-Za-z ]{3,30}$" limit=5 {
+    ask "Nome inválido. Qual o nome?" into="nome"
+}
+
+for each="p" in="todos" { ... }                  // a list variable
+for each="classe" "Guerreiro" "Mago" { ... }     // a literal list
+```
+
+`else-if` and `else` must follow an `if` or `else-if` directly. `while` stops
+after `limit` turns (default 100) and fails the run instead of looping
+forever.
+
+### Conditions
+
+| Form | True when |
+|---|---|
+| `"<value>" <op>="<operand>" [ignore-case=#true]` | the comparison holds |
+| `stored="<store>" key="<key>"` | the store has a record under that key |
+| `run "<program>" "<arg>" ...` | the script exits 0 (1 is false, anything else fails the run) |
+
+Operators: `equals`, `not-equals`, `contains`, `not-contains`, `starts-with`,
+`ends-with`, `matches`, `not-matches` (regular expressions), and `gt`, `gte`,
+`lt`, `lte` (numbers; a value that is not a number fails the run).
+
+Combining conditions:
+
+```kdl
+if all {
+    check "{{idade}}" gte=18
+    any {
+        check "{{classe}}" equals="Mago"
+        check stored="vips" key="{{sender.lid}}"
+    }
+    then {
+        reply "Bem-vindo."
+    }
+}
+```
+
+`all`, `any` and `none` take `check` lines (the forms above) and nest. The
+same blocks work after `else-if` and `while`.
+
+## Templates
+
+Any string may contain `{{path}}`, replaced when the action runs. To write
+`{{` literally, write `{{"{{"}}`.
+
+| Path | Value |
+|---|---|
+| `sender.lid`, `sender.phone`, `sender.name` | Who sent the event (`phone` is empty when WhatsApp did not tell) |
+| `chat.jid`, `chat.kind` | The conversation; `kind` is `group` or `dm` |
+| `message.id`, `message.text` | The message; `text` has the leading mention of the bot removed |
+| `message.full-text` | The text exactly as sent |
+| `message.mentions`, `message.quoted.id` | Who it mentions; what it quotes |
+| `reaction.emoji`, `reaction.target-id` | On `reaction` |
+| `vote.options` | On `poll-vote`: the chosen options |
+| `presence.jid`, `presence.online`, `presence.state` | On `presence` |
+| `receipt.type`, `receipt.message-ids` | On `receipt` |
+| `call.from`, `call.action` | On `call` |
+| `bot.name`, `bot.account` | The bot itself |
+| `<var>`, `<var>.<field>`, `<var>.count` | Flow variables, records and lists |
+
+A path that is neither a known variable nor assigned earlier in the flow is a
+load error, not an empty string at run time.
+
+## Scripts
+
+A script is a program in any language, started without a shell: each item
+after `run` is exactly one argument, so a message can never become a command.
+It receives:
+
+- the arguments, with templates filled in;
+- the whole event as one JSON object on stdin;
+- the common fields in the environment: `WAMUX_BOT`, `WAMUX_EVENT`,
+  `WAMUX_CHAT`, `WAMUX_SENDER_LID`, `WAMUX_SENDER_PHONE`, `WAMUX_SENDER_NAME`,
+  `WAMUX_MESSAGE_ID`, `WAMUX_TEXT`.
+
+A run that exceeds `timeout` (default `30s`) is killed and counts as failed.
+
+### Exit status
+
+| Status | As an action | As a condition |
+|---|---|---|
+| 0 | output is used | true |
+| 1 | failed | false |
+| other | failed | failed |
+
+### Output
+
+With `output "text"` (the default), stdout with surrounding whitespace removed
+is sent as one `reply`; empty stdout sends nothing.
+
+With `output "json"`, stdout is one JSON object:
+
+```json
+{
+  "ordered": true,
+  "actions": [
+    { "text": "Personagem salvo.", "reply": true },
+    { "text": "Agora escolha a classe:" },
+    { "poll": { "question": "Classe?", "options": ["Guerreiro", "Mago"] } },
+    { "react": "👍" }
+  ]
+}
+```
+
+Each action has exactly one of `text`, `poll` or `react`, and optionally
+`reply` (quote the message that started the run; default `false`) and `to`
+(another conversation's jid).
+
+`ordered` (default `true`) sends each action only after the WhatsApp server
+acknowledged the previous one, so they arrive in the order written. If one
+fails or is not acknowledged within 15 seconds, the rest are not sent and the
+run counts as failed. `"ordered": false` sends them all at once, in no
+guaranteed order.
+
+stdout that is not a valid object of this shape fails the run; the bot never
+guesses whether text was meant as JSON.

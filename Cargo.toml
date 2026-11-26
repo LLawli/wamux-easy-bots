@@ -7,6 +7,12 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [dependencies]
+# KDL v2 parser for the bot files (docs/contract.md). No serde and no KDL v1
+# fallback: a file is v2 or an error, never silently read as v1.
+kdl = { version = "6.7.1", default-features = false, features = ["span"] }
+# `matches` conditions. Patterns are compiled when the bot loads, so a bad one
+# is a load error instead of a failure in the middle of a conversation.
+regex = "1.12"
 
 [lints.rust]
 unsafe_code = "forbid"

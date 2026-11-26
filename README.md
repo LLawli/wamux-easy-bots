@@ -11,6 +11,9 @@ without much technical background.
 
 > Work in progress: nothing to install yet. Requires wamux 0.2.2 or later.
 
+A bot looks like [examples/cadastro-rpg/bot.kdl](examples/cadastro-rpg/bot.kdl);
+[docs/contract.md](docs/contract.md) describes everything a bot file can say.
+
 ## Development
 
 ```sh

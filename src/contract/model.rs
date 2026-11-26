@@ -1,0 +1,300 @@
+//! A bot file, loaded and checked. Every type here mirrors a section of
+//! `docs/contract.md`; that document is the reference for what they mean.
+
+use std::time::Duration;
+
+use regex::Regex;
+
+use super::template::Template;
+
+#[derive(Debug, Clone)]
+pub struct Bot {
+    pub name: String,
+    pub account: String,
+    pub listen: Listen,
+    pub memory: Memory,
+    pub stores: Vec<Store>,
+    /// Contacts whose presence the bot follows.
+    pub presence: Vec<String>,
+    pub handler: Option<Handler>,
+    pub on: Vec<EventHandler>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listen {
+    pub rules: Vec<ListenRule>,
+    pub answers: AnswerMode,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListenRule {
+    pub scope: Scope,
+    pub trigger: Trigger,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Scope {
+    Group(String),
+    Groups,
+    Contact(String),
+    Dm,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Trigger {
+    All,
+    Mention,
+    Reply,
+    MentionOrReply,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AnswerMode {
+    #[default]
+    Trigger,
+    Reply,
+    Any,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Memory {
+    pub mode: MemoryMode,
+    pub expire: Option<Expiry>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MemoryMode {
+    #[default]
+    PerUser,
+    PerChat,
+    Shared,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Expiry {
+    pub after: Duration,
+    pub reply: Option<Template>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Store {
+    pub name: String,
+    pub indexes: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub enum Handler {
+    Commands(Commands),
+    Flow(Block),
+    Forward(Forward),
+}
+
+#[derive(Debug, Clone)]
+pub struct Commands {
+    pub prefix: String,
+    pub unknown: Unknown,
+    pub commands: Vec<Command>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Unknown {
+    #[default]
+    Ignore,
+    Reply(Template),
+}
+
+#[derive(Debug, Clone)]
+pub struct Command {
+    pub name: String,
+    pub aliases: Vec<String>,
+    pub body: Block,
+}
+
+#[derive(Debug, Clone)]
+pub struct Forward {
+    pub events: Vec<EventKind>,
+    pub script: Script,
+    pub on_error: Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Script {
+    /// Program and arguments, one template per argument: never a shell line.
+    pub argv: Vec<Template>,
+    pub timeout: Duration,
+    pub output: Output,
+}
+
+pub const DEFAULT_SCRIPT_TIMEOUT: Duration = Duration::from_secs(30);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Output {
+    #[default]
+    Text,
+    Json,
+}
+
+#[derive(Debug, Clone)]
+pub struct EventHandler {
+    pub event: EventKind,
+    pub body: Block,
+}
+
+/// Adding an event kind: a variant here, its entry in [`EventKind::ALL`], its
+/// template root in the parser's variable table, and a line in the contract.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EventKind {
+    Message,
+    Receipt,
+    Presence,
+    Reaction,
+    PollVote,
+    Call,
+}
+
+impl EventKind {
+    pub const ALL: [(Self, &'static str); 6] = [
+        (Self::Message, "message"),
+        (Self::Receipt, "receipt"),
+        (Self::Presence, "presence"),
+        (Self::Reaction, "reaction"),
+        (Self::PollVote, "poll-vote"),
+        (Self::Call, "call"),
+    ];
+
+    pub fn name(self) -> &'static str {
+        Self::ALL
+            .iter()
+            .find(|(kind, _)| *kind == self)
+            .map_or("", |(_, name)| name)
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .find(|(_, n)| *n == name)
+            .map(|(kind, _)| *kind)
+    }
+}
+
+pub type Block = Vec<Action>;
+
+#[derive(Debug, Clone)]
+pub enum Action {
+    Reply(Template),
+    Send {
+        text: Template,
+        to: Option<Template>,
+    },
+    React(Template),
+    Ask {
+        question: Template,
+        into: String,
+        answer: Option<AnswerMode>,
+        timeout: Option<Duration>,
+    },
+    Poll {
+        question: Template,
+        into: String,
+        multiple: bool,
+        options: Vec<Template>,
+    },
+    Set {
+        var: String,
+        value: Template,
+    },
+    Save {
+        store: String,
+        key: Template,
+        fields: Vec<(String, Template)>,
+    },
+    Search {
+        store: String,
+        filters: Vec<(String, Template)>,
+        into: String,
+    },
+    Delete {
+        store: String,
+        key: Template,
+    },
+    Run {
+        script: Script,
+        into: Option<String>,
+    },
+    Stop,
+    If {
+        branches: Vec<(Condition, Block)>,
+        otherwise: Option<Block>,
+    },
+    While {
+        condition: Condition,
+        limit: u32,
+        body: Block,
+    },
+    For {
+        var: String,
+        source: ForSource,
+        body: Block,
+    },
+}
+
+pub const DEFAULT_WHILE_LIMIT: u32 = 100;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ForSource {
+    Variable(String),
+    Literal(Vec<Template>),
+}
+
+#[derive(Debug, Clone)]
+pub enum Condition {
+    Compare {
+        value: Template,
+        op: CompareOp,
+        operand: Template,
+        ignore_case: bool,
+    },
+    Stored {
+        store: String,
+        key: Template,
+    },
+    Run(Vec<Template>),
+    All(Vec<Condition>),
+    Any(Vec<Condition>),
+    None(Vec<Condition>),
+}
+
+#[derive(Debug, Clone)]
+pub enum CompareOp {
+    Equals,
+    NotEquals,
+    Contains,
+    NotContains,
+    StartsWith,
+    EndsWith,
+    /// Compiled at load, so a bad pattern is a load error, not a run failure.
+    /// An operand with placeholders is compiled per run instead.
+    Matches(Option<Regex>),
+    NotMatches(Option<Regex>),
+    Gt,
+    Gte,
+    Lt,
+    Lte,
+}
+
+impl CompareOp {
+    pub const NAMES: [&'static str; 12] = [
+        "equals",
+        "not-equals",
+        "contains",
+        "not-contains",
+        "starts-with",
+        "ends-with",
+        "matches",
+        "not-matches",
+        "gt",
+        "gte",
+        "lt",
+        "lte",
+    ];
+}

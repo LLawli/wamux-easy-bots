@@ -1,0 +1,25 @@
+// RPG character registration with the flow inside the script (cadastro.py).
+// The bot only applies the access rules and hands every accepted message to
+// the script, which keeps its own state.
+
+bot "cadastro-script" {
+    account "principal"
+
+    listen {
+        group "120363000000000001@g.us" trigger=mention-or-reply
+    }
+
+    // Which events go to the script. Without this line: only "message".
+    events "message"
+
+    // Each event runs the script once, with no shell: every item after `run`
+    // is exactly one argument. The whole event also arrives as JSON on stdin
+    // and in environment variables (WAMUX_SENDER_LID, WAMUX_CHAT, ...).
+    forward {
+        run "python3" "cadastro.py" "{{sender.lid}}" "{{message.text}}"
+        timeout "10s"
+        // stdout is {"actions": [...]}, sent in order (docs/contract.md).
+        output "json"
+        on-error reply="Algo deu errado, tente de novo em instantes."
+    }
+}

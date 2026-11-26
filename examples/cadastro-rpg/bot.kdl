@@ -1,0 +1,104 @@
+// RPG character registration in a group, with the whole flow written here.
+// Several people can register at the same time in the same group: each one
+// has their own position in the flow (memory per-user).
+
+bot "cadastro-rpg" {
+    account "principal"
+
+    // Who the bot listens to. A message that does not match never reaches it.
+    listen {
+        group "120363000000000001@g.us" trigger=mention-or-reply
+        group "120363000000000002@g.us" trigger=all
+        /- dm trigger=all
+        // While the bot waits for someone's answer, that person must mention
+        // the bot or reply to it (the trigger) for the message to count.
+        answers trigger
+    }
+
+    // Who owns a position in the flow: per-user, per-chat or shared.
+    memory per-user {
+        expire-after "15m" reply="Cadastro cancelado por falta de resposta. Mande !cadastro para recomeçar."
+    }
+
+    // Data the bot keeps and searches later.
+    store "personagens" {
+        index "nome"
+    }
+
+    commands prefix="!" {
+        unknown reply="Não conheço esse comando. Tente !cadastro ou !lista."
+
+        command "cadastro" {
+            if stored="personagens" key="{{sender.lid}}" {
+                reply "Você já tem um personagem, {{sender.name}}. Mande !lista para ver."
+                stop
+            }
+
+            ask "Qual o nome do personagem?" into="nome"
+            while "{{nome}}" not-matches="^[A-Za-zÀ-ÿ ]{3,30}$" limit=5 {
+                ask "O nome precisa ter de 3 a 30 letras. Qual o nome?" into="nome"
+            }
+
+            search "personagens" nome="{{nome}}" into="iguais"
+            if "{{iguais.count}}" gt=0 {
+                reply "Já existe um personagem chamado {{nome}}. Mande !cadastro e escolha outro nome."
+                stop
+            }
+
+            // Waits for this person's vote, not anyone else's.
+            poll "Escolha a classe de {{nome}}" into="classe" {
+                option "Guerreiro"
+                option "Mago"
+                option "Ladino"
+            }
+
+            ask "Confirma {{nome}}, {{classe}}? (sim/não)" into="resposta"
+            if "{{resposta}}" equals="sim" ignore-case=#true {
+                save "personagens" key="{{sender.lid}}" {
+                    field "nome" "{{nome}}"
+                    field "classe" "{{classe}}"
+                    field "jogador" "{{sender.name}}"
+                }
+                reply "{{nome}}, {{classe}}, cadastrado!"
+            }
+            else-if "{{resposta}}" equals="não" ignore-case=#true {
+                reply "Cadastro descartado. Mande !cadastro para recomeçar."
+            }
+            else {
+                reply "Não entendi, então descartei. Mande !cadastro para recomeçar."
+            }
+        }
+
+        command "lista" alias="personagens" {
+            search "personagens" into="todos"
+            if "{{todos.count}}" equals=0 {
+                reply "Ninguém se cadastrou ainda."
+                stop
+            }
+            set "texto" "Personagens:"
+            for each="p" in="todos" {
+                set "texto" "{{texto}}\n- {{p.nome}} ({{p.classe}}), de {{p.jogador}}"
+            }
+            reply "{{texto}}"
+        }
+
+        command "sair" {
+            if all {
+                check stored="personagens" key="{{sender.lid}}"
+                check run "./pode-sair.sh" "{{sender.lid}}"
+                then {
+                    delete "personagens" key="{{sender.lid}}"
+                    reply "Personagem removido."
+                }
+            }
+            else {
+                reply "Você não tem personagem, ou ele está numa aventura."
+            }
+        }
+    }
+
+    // Events other than messages.
+    on "call" {
+        send "Não atendo ligações. Mande !cadastro por mensagem."
+    }
+}

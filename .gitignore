@@ -14,3 +14,6 @@
 .idea/
 .vscode/
 *.swp
+
+# State the example scripts create next to themselves
+examples/**/*.sqlite
