@@ -60,3 +60,20 @@ fn accounts_without_wamux_says_where_it_looked() {
     assert!(!ok);
     assert!(stderr.contains("sem-wamux-accounts.sock"), "{stderr}");
 }
+
+#[test]
+fn check_finds_a_script_that_is_not_there() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("sem-script");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("bot.kdl"),
+        "bot \"b\" {\n    account \"a\"\n    listen { dm }\n    commands { command \"c\" { run \"./sumiu.sh\" } }\n}\n",
+    )
+    .unwrap();
+    let (ok, _, stderr) = cli(&["check", dir.to_str().unwrap()]);
+    assert!(!ok);
+    assert!(
+        stderr.contains("error: bot `b`: `./sumiu.sh` does not exist"),
+        "{stderr}"
+    );
+}

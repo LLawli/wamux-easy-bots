@@ -5,7 +5,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use tracing::{error, info};
-use wamux_easy_bots::load::{bot_files, load};
+use wamux_easy_bots::load::{bot_files, load, script_problems};
 use wamux_easy_bots::relay::Relay;
 use wamux_easy_bots::runtime::{Options, Runtime};
 use wamux_easy_bots::store::Store;
@@ -82,10 +82,20 @@ fn check(paths: &[PathBuf]) -> ExitCode {
         .and_then(|files| load(&files));
     match loaded {
         Ok(bots) => {
-            for loaded in bots {
+            let mut failed = false;
+            for loaded in &bots {
                 println!("ok: {} ({})", loaded.bot.name, loaded.dir.display());
+                for problem in script_problems(loaded) {
+                    let level = if problem.error { "error" } else { "warning" };
+                    eprintln!("{level}: {}", problem.message);
+                    failed |= problem.error;
+                }
             }
-            ExitCode::SUCCESS
+            if failed {
+                ExitCode::FAILURE
+            } else {
+                ExitCode::SUCCESS
+            }
         }
         Err(problems) => {
             for problem in problems {
@@ -109,6 +119,17 @@ async fn run(paths: &[PathBuf], socket: Option<PathBuf>, db: Option<PathBuf>) ->
             return ExitCode::FAILURE;
         }
     };
+    // A script that cannot run is found now rather than mid-conversation.
+    let problems: Vec<_> = bots.iter().flat_map(script_problems).collect();
+    for problem in problems.iter().filter(|p| !p.error) {
+        tracing::warn!("{}", problem.message);
+    }
+    if problems.iter().any(|p| p.error) {
+        for problem in problems.iter().filter(|p| p.error) {
+            error!("{}", problem.message);
+        }
+        return ExitCode::FAILURE;
+    }
     let Some(state) = state_dir() else {
         error!("cannot tell where the state directory is: set HOME or XDG_STATE_HOME");
         return ExitCode::FAILURE;

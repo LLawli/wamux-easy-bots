@@ -28,7 +28,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   own place in a flow, saved on disk so it survives a restart; messages sent
   in a row arrive in order; scripts run without a shell; waiting positions
   expire.
-- `wamux-easy-bots check` checks bot files without running them.
+- `wamux-easy-bots check` checks bot files without running them, and the
+  programs they run: a relative one (`./x.sh`) missing or not executable is
+  an error; a program not in `PATH`, or a script file given to an interpreter
+  that is not there, is a warning. `run` checks the same before starting.
 - A script started by `run` gets the flow's variables in its stdin, under
   `vars` (lists from `search` included, each record with its `key`), so it
   can work on what the flow found. docs/contract.md now shows the stdin
