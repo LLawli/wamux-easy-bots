@@ -172,6 +172,21 @@ impl Effects for Live<'_> {
             env: self.ctx.env(),
             stdin: self.ctx.to_json().to_string(),
         };
-        async move { script::run(&call, &setting).await }
+        let bot = self.bot_name.to_owned();
+        async move {
+            let started = std::time::Instant::now();
+            let result = script::run(&call, &setting).await;
+            if let Ok(r) = &result {
+                tracing::debug!(
+                    "bot `{bot}`: `{}` took {}ms: exit {}, {} bytes out",
+                    call.argv.first().map_or("", String::as_str),
+                    started.elapsed().as_millis(),
+                    r.status
+                        .map_or_else(|| "killed".to_owned(), |s| s.to_string()),
+                    r.stdout.len()
+                );
+            }
+            result
+        }
     }
 }

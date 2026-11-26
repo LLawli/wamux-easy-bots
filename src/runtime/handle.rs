@@ -64,10 +64,9 @@ async fn on_event(
 ) {
     let spec = &loaded.bot;
     debug!(
-        "bot `{}`: {} at {position} (triggered: {})",
+        "bot `{}`: {} for {position}",
         spec.name,
-        delivery.kind.name(),
-        delivery.triggered
+        delivery.kind.name()
     );
     if delivery.kind == EventKind::PollVote {
         on_vote(loaded, bot, position, event, shared).await;
@@ -126,22 +125,47 @@ async fn on_message(
         && let Some(mut cursor) = load(live, position).await
         && answers(bot, &cursor, event, delivery)
     {
+        let into = cursor
+            .waiting
+            .as_ref()
+            .map_or("", |w| w.into.as_str())
+            .to_owned();
+        debug!(
+            "bot `{}`: the message answers the wait for `{into}`",
+            bot.name
+        );
         let outcome = resume(bot, &mut cursor, Value::text(text), ctx, live).await;
         save(live, position, &cursor, outcome).await;
         return;
     }
     match entry {
         Entry::Run(root) => {
+            debug!("bot `{}`: runs {}", bot.name, describe(bot, root));
             let (cursor, outcome) = start(bot, root, ctx, live).await;
             save(live, position, &cursor, outcome).await;
         }
         Entry::Reply(reply) => {
+            debug!(
+                "bot `{}`: unknown command, sending the `unknown` reply",
+                bot.name
+            );
             let text = render_plain(&reply, ctx);
             if let Err(e) = live.send(Outgoing::text(text, true)).await {
                 warn!("bot `{}`: cannot answer an unknown command: {e}", bot.name);
             }
         }
-        Entry::Ignore => {}
+        Entry::Ignore if !delivery.triggered => {
+            debug!(
+                "bot `{}`: ignored: the message did not pass the trigger and answers nothing",
+                bot.name
+            );
+        }
+        Entry::Ignore => {
+            debug!(
+                "bot `{}`: ignored: not a command, and nothing waits for an answer",
+                bot.name
+            );
+        }
     }
 }
 
@@ -193,11 +217,19 @@ async fn on_reaction(
     }
     let Some(root) = entry_for_reaction(spec, own, name) else {
         debug!(
-            "bot `{}`: no `on \"reaction\"` takes this reaction",
-            spec.name
+            "bot `{}`: no `on \"reaction\"` takes {} to {} (sent by this bot: {own})",
+            spec.name, reaction.emoji, reaction.target.id
         );
         return;
     };
+    debug!(
+        "bot `{}`: {} to {} (sent by this bot: {own}, name: {}) runs {}",
+        spec.name,
+        reaction.emoji,
+        reaction.target.id,
+        name.unwrap_or("-"),
+        describe(spec, root)
+    );
     let (cursor, outcome) = start(spec, root, &ctx, &mut live).await;
     save(&live, position, &cursor, outcome).await;
 }
@@ -436,8 +468,38 @@ async fn load(live: &Live<'_>, position: &str) -> Option<Cursor> {
         .ok()
 }
 
+/// Which block a run starts in, for the log.
+fn describe(bot: &Bot, root: crate::flow::Root) -> String {
+    use crate::contract::model::ReactionTarget;
+    use crate::flow::Root;
+    match (root, &bot.handler) {
+        (Root::Command(i), Some(Handler::Commands(c))) => c
+            .commands
+            .get(i)
+            .map_or_else(String::new, |c| format!("command `{}`", c.name)),
+        (Root::Flow, _) => "the flow".to_owned(),
+        (Root::On(i), _) => bot.on.get(i).map_or_else(String::new, |h| match &h.target {
+            ReactionTarget::Named(n) => format!("`on \"{}\" message=\"{n}\"`", h.event.name()),
+            ReactionTarget::All if h.event == EventKind::Reaction => {
+                "`on \"reaction\" scope=\"all\"`".to_owned()
+            }
+            _ => format!("`on \"{}\"`", h.event.name()),
+        }),
+        (Root::Command(_), _) => String::new(),
+    }
+}
+
 /// Keeps a waiting position; forgets a finished or failed one.
 async fn save(live: &Live<'_>, position: &str, cursor: &Cursor, outcome: Outcome) {
+    match &outcome {
+        Outcome::Done => debug!("bot `{}`: the run ended", live.bot_name),
+        Outcome::Waiting => debug!(
+            "bot `{}`: the run waits for `{}`",
+            live.bot_name,
+            cursor.waiting.as_ref().map_or("", |w| w.into.as_str())
+        ),
+        Outcome::Failed(_) => {}
+    }
     let keep = match outcome {
         Outcome::Waiting => serde_json::to_string(cursor)
             .inspect_err(|e| warn!("bot `{}`: cannot save a position: {e}", live.bot_name))
