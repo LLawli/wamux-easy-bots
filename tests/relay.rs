@@ -184,3 +184,37 @@ async fn an_absent_socket_says_where_it_looked() {
     };
     assert!(err.to_string().contains("nobody-here.sock"), "{err}");
 }
+
+#[tokio::test]
+async fn finds_the_other_namespace_of_a_jid() {
+    let fake = FakeRelay::start("counterpart");
+    fake.answer(
+        "ResolveLidPn",
+        &pb::ResolveLidPnResponse {
+            results: vec![pb::LidPnResult {
+                query: jid("5561999990000@s.whatsapp.net"),
+                found: true,
+                mapping: Some(pb::LidPnMapping {
+                    lid: jid("123@lid"),
+                    pn: jid("5561999990000@s.whatsapp.net"),
+                    ..Default::default()
+                }),
+            }],
+        },
+    );
+    let relay = Relay::connect(fake.socket()).await.unwrap();
+    let lid = relay
+        .counterpart("acc-1", "5561999990000@s.whatsapp.net")
+        .await
+        .unwrap();
+    assert_eq!(lid.as_deref(), Some("123@lid"));
+    let pn = relay.counterpart("acc-1", "123@lid").await.unwrap();
+    assert_eq!(pn.as_deref(), Some("5561999990000@s.whatsapp.net"));
+}
+
+#[tokio::test]
+async fn an_unknown_counterpart_is_none() {
+    let fake = FakeRelay::start("counterpart_unknown");
+    let relay = Relay::connect(fake.socket()).await.unwrap();
+    assert_eq!(relay.counterpart("acc-1", "9@lid").await.unwrap(), None);
+}

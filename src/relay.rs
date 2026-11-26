@@ -108,7 +108,7 @@ impl Relay {
                 connected: a.state == pb::ConnectionState::Connected as i32,
                 uuid: a.uuid,
                 external_ref: a.external_ref,
-                jid: jid(a.jid),
+                jid: jid_of(a.jid),
             })
             .collect())
     }
@@ -215,6 +215,38 @@ impl Relay {
             .map_err(refused("SubscribePresence"))?;
         Ok(())
     }
+
+    /// The other namespace of `jid`: a phone jid's `@lid`, or a `@lid`'s
+    /// phone jid. `None` when wamux has not learned the pair.
+    pub async fn counterpart(
+        &self,
+        account: &str,
+        jid: &str,
+    ) -> Result<Option<String>, RelayError> {
+        let request = pb::ResolveLidPnRequest {
+            account: Some(account_ref(account)),
+            jids: vec![pb_jid(jid)],
+        };
+        let response = ContactServiceClient::new(self.channel.clone())
+            .resolve_lid_pn(request)
+            .await
+            .map_err(refused("ResolveLidPn"))?
+            .into_inner();
+        let asked_lid = crate::jid::is_lid(jid);
+        Ok(response
+            .results
+            .into_iter()
+            .filter(|r| r.found)
+            .filter_map(|r| r.mapping)
+            .map(|m| {
+                if asked_lid {
+                    jid_of(m.pn)
+                } else {
+                    jid_of(m.lid)
+                }
+            })
+            .find(|j| !j.is_empty()))
+    }
 }
 
 fn account_ref(uuid: &str) -> pb::AccountRef {
@@ -246,17 +278,17 @@ fn sent_key(rpc: &'static str, key: Option<pb::MessageKey>) -> Result<MessageRef
 }
 
 /// A proto3 jid: absent and empty mean the same.
-fn jid(value: Option<pb::Jid>) -> String {
+fn jid_of(value: Option<pb::Jid>) -> String {
     value.map_or_else(String::new, |j| j.value)
 }
 
 fn opt_jid(value: Option<pb::Jid>) -> Option<String> {
-    Some(jid(value)).filter(|j| !j.is_empty())
+    Some(jid_of(value)).filter(|j| !j.is_empty())
 }
 
 fn message_ref(key: pb::MessageKey) -> MessageRef {
     MessageRef {
-        chat: jid(key.chat),
+        chat: jid_of(key.chat),
         id: key.id,
         from_me: key.from_me,
         participant: opt_jid(key.participant),
@@ -288,7 +320,7 @@ pub fn from_envelope(envelope: pb::EventEnvelope) -> Option<Event> {
 fn inbound(m: pb::InboundMessage) -> EventBody {
     let key = m.key.map_or_else(MessageRef::default, message_ref);
     let sender = Sender {
-        jid: jid(m.sender),
+        jid: jid_of(m.sender),
         alt: opt_jid(m.sender_alt),
         push_name: m.push_name,
     };
@@ -307,7 +339,7 @@ fn inbound(m: pb::InboundMessage) -> EventBody {
         sender,
         timestamp_ms: m.timestamp,
         text,
-        mentions: m.mentions.into_iter().map(|x| jid(x.jid)).collect(),
+        mentions: m.mentions.into_iter().map(|x| jid_of(x.jid)).collect(),
         quoted: m.quote.and_then(|q| {
             let quoted = q.quoted?;
             Some(Quoted {
@@ -329,8 +361,8 @@ fn receipt(r: pb::ReceiptEvent) -> Receipt {
         _ => ReceiptKind::Other,
     };
     Receipt {
-        chat: jid(r.chat),
-        sender: jid(r.sender),
+        chat: jid_of(r.chat),
+        sender: jid_of(r.sender),
         message_ids: r.message_ids,
         kind,
     }
@@ -344,7 +376,7 @@ fn presence(p: pb::PresenceUpdate) -> Presence {
         _ => "",
     };
     Presence {
-        jid: jid(p.jid),
+        jid: jid_of(p.jid),
         online: p.online,
         state: state.to_owned(),
     }
@@ -361,7 +393,7 @@ fn call(c: pb::CallEvent) -> Call {
         _ => CallAction::Other,
     };
     Call {
-        from: jid(c.from),
+        from: jid_of(c.from),
         call_id: c.call_id,
         action,
     }

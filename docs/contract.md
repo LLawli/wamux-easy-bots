@@ -87,6 +87,14 @@ the bot author's.
 Messages this process sent (from any of its bots) are never offered to a bot.
 Without that, two bots on one account answer each other forever.
 
+The trigger applies to messages. Reactions, receipts and calls only need their
+conversation to be listed. Presence updates go to the bots that follow that
+contact in `presence`, whatever `listen` says. An edit or a deletion is not a
+new message and reaches no bot.
+
+A `contact` is written as a phone number (any spacing, `+` and `-` are
+ignored), a phone jid, or a `@lid`.
+
 ## `memory`
 
 ```kdl
