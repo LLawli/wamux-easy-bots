@@ -223,6 +223,11 @@ pub enum Action {
         var: String,
         value: Template,
     },
+    /// Adds a number to a variable (an unset one counts as 0).
+    Add {
+        var: String,
+        amount: Template,
+    },
     Save {
         store: String,
         key: Template,

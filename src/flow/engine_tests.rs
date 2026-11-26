@@ -555,3 +555,19 @@ async fn a_script_gets_the_flows_variables() {
         Some(Value::text("K1"))
     );
 }
+
+#[tokio::test]
+async fn add_counts_and_sums() {
+    let counter = bot(
+        "add \"pontos\" 1\nadd \"pontos\" 1\nadd \"total\" \"0,1\"\nadd \"total\" 0.2\nadd \"vidas\" 3\nadd \"vidas\" -1\nreply \"{{pontos}} {{total}} {{vidas}}\"",
+    );
+    let mut fx = Fake::default();
+    run(&counter, &mut fx).await;
+    assert_eq!(fx.texts(), ["2 0.3 2"]);
+
+    let typed = bot("ask \"Quanto?\" into=\"v\"\nadd \"soma\" \"{{v}}\"\nreply \"{{soma}}\"");
+    let mut fx = Fake::default();
+    let (mut cursor, _) = run(&typed, &mut fx).await;
+    let outcome = answer(&typed, &mut cursor, "muito", &mut fx).await;
+    assert_eq!(outcome, Outcome::Failed("`muito` is not a number".into()));
+}

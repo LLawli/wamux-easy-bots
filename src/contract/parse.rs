@@ -72,8 +72,8 @@ const BOT_CHILDREN: &[&str] = &[
 ];
 const LISTEN_CHILDREN: &[&str] = &["group", "groups", "contact", "dm", "answers"];
 const ACTIONS: &[&str] = &[
-    "reply", "send", "react", "ask", "poll", "set", "save", "search", "delete", "run", "stop",
-    "if", "else-if", "else", "while", "for",
+    "reply", "send", "react", "ask", "poll", "set", "add", "save", "search", "delete", "run",
+    "stop", "if", "else-if", "else", "while", "for",
 ];
 const COMBINATORS: &[&str] = &["all", "any", "none"];
 const CONDITION_USAGE: &str = "a condition is `\"<value>\" <operator>=\"<operand>\"`, \
@@ -819,6 +819,7 @@ impl Parser {
             "ask" => self.ask(node, scope),
             "poll" => self.poll(node, scope),
             "set" => self.set(node, scope),
+            "add" => self.add(node, scope),
             "save" => self.save(node, scope),
             "search" => self.search(node, scope),
             "delete" => self.delete(node, scope),
@@ -967,6 +968,27 @@ impl Parser {
             var: var?,
             value: value?,
         })
+    }
+
+    fn add(&mut self, node: &KdlNode, scope: &mut VarScope) -> Option<Action> {
+        let e = self.entries(node, Some(&[]));
+        self.no_children(node);
+        if !self.expect_args(node, &e, 2, "add \"<name>\" <number>") {
+            return None;
+        }
+        let amount = self.template(e.args[1], scope)?;
+        if let Some(lit) = amount.as_literal()
+            && super::model::number(&lit).is_none()
+        {
+            self.err(
+                entry_span(e.args[1]),
+                format!("`{lit}` is not a number, so `add` cannot add it"),
+            );
+            return None;
+        }
+        // A counter needs no `set` first: an unset variable counts as 0.
+        let var = self.var_name(e.args[0]).map(|v| scope.declare(v))?;
+        Some(Action::Add { var, amount })
     }
 
     fn save(&mut self, node: &KdlNode, scope: &mut VarScope) -> Option<Action> {

@@ -501,3 +501,9 @@ fn command_variables_only_inside_a_command() {
     );
     has_error(&command("set \"command\" \"x\""), "built-in name");
 }
+
+#[test]
+fn add_needs_a_number() {
+    ok(&command("add \"pontos\" 1\nreply \"{{pontos}}\""));
+    has_error(&command("add \"pontos\" \"um\""), "`um` is not a number");
+}

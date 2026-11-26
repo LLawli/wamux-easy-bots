@@ -488,6 +488,17 @@ impl<E: Effects> Run<'_, E> {
                 let value = Value::Text(self.render(value, &cur.vars));
                 cur.vars.insert(var.clone(), value);
             }
+            Action::Add { var, amount } => {
+                let current = cur.vars.get(var).map_or_else(String::new, Value::render);
+                let current = if current.trim().is_empty() {
+                    0.0
+                } else {
+                    number(&current)?
+                };
+                let sum = current + number(&self.render(amount, &cur.vars))?;
+                cur.vars
+                    .insert(var.clone(), Value::Text(format_number(sum)));
+            }
             Action::Save { store, key, fields } => {
                 let record: Record = fields
                     .iter()
@@ -771,6 +782,18 @@ fn matches(
         .build()
         .map(|re| re.is_match(value))
         .map_err(|e| format!("`{pattern}` is not a valid regular expression: {e}"))
+}
+
+/// A number as text: no `.0` on a whole number, and no float noise
+/// (0.1 + 0.2 is `0.3`).
+fn format_number(x: f64) -> String {
+    let rounded = format!("{x:.10}");
+    let trimmed = rounded.trim_end_matches('0').trim_end_matches('.');
+    if trimmed == "-0" {
+        "0".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
 }
 
 fn number(text: &str) -> Result<f64, String> {
