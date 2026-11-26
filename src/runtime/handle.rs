@@ -9,7 +9,8 @@ use crate::contract::Bot;
 use crate::contract::model::{AnswerMode, EventKind, Forward, Handler, Unknown};
 use crate::event::{Event, EventBody, PollVote};
 use crate::flow::engine::{
-    entry_for_event, entry_for_message, render_plain, resume, script_messages, start,
+    entry_for_event, entry_for_message, entry_for_reaction, render_plain, resume, script_messages,
+    start,
 };
 use crate::flow::{
     Awaiting, Context, Cursor, Effects, Entry, Outcome, Outgoing, ScriptCall, Value,
@@ -70,6 +71,10 @@ async fn on_event(
     );
     if delivery.kind == EventKind::PollVote {
         on_vote(loaded, bot, position, event, shared).await;
+        return;
+    }
+    if delivery.kind == EventKind::Reaction {
+        on_reaction(loaded, bot, position, event, shared).await;
         return;
     }
     let ctx = Context::new(&spec.name, &event.account, event, delivery.text.as_deref());
@@ -138,6 +143,63 @@ async fn on_message(
         }
         Entry::Ignore => {}
     }
+}
+
+/// A reaction: to this bot's messages by default, to one of its named
+/// messages with `message=`, to anything with `scope="all"`. A `forward`
+/// script gets reactions to the bot's own messages.
+async fn on_reaction(
+    loaded: &LoadedBot,
+    bot: usize,
+    position: &str,
+    event: &Event,
+    shared: &Shared,
+) {
+    let spec = &loaded.bot;
+    let EventBody::Reaction(reaction) = &event.body else {
+        return;
+    };
+    let store = Arc::clone(&shared.store);
+    let target = reaction.target.id.clone();
+    let sent =
+        if let Ok(Ok(sent)) = tokio::task::spawn_blocking(move || store.sent_by(&target)).await {
+            sent
+        } else {
+            warn!(
+                "bot `{}`: cannot tell who sent the reacted message",
+                spec.name
+            );
+            None
+        };
+    let (own, name) = match &sent {
+        Some((sender, name)) => (*sender == spec.name, name.as_deref()),
+        None => (false, None),
+    };
+    let ctx =
+        Context::new(&spec.name, &event.account, event, None).with_reacted(name.filter(|_| own));
+    let mut live = Live {
+        shared,
+        bot,
+        bot_name: &spec.name,
+        account: &event.account,
+        dir: loaded.dir.clone(),
+        ctx: &ctx,
+    };
+    if let Some(Handler::Forward(forward)) = &spec.handler {
+        if own && forward.events.contains(&EventKind::Reaction) {
+            run_forward(spec, forward, &ctx, &mut live).await;
+        }
+        return;
+    }
+    let Some(root) = entry_for_reaction(spec, own, name) else {
+        debug!(
+            "bot `{}`: no `on \"reaction\"` takes this reaction",
+            spec.name
+        );
+        return;
+    };
+    let (cursor, outcome) = start(spec, root, &ctx, &mut live).await;
+    save(&live, position, &cursor, outcome).await;
 }
 
 /// A vote on one of this bot's polls: it answers the `poll` the voter's flow

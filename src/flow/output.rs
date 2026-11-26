@@ -27,6 +27,8 @@ struct Action {
     #[serde(default)]
     reply: bool,
     to: Option<String>,
+    /// Names the sent message, for `on "reaction" message="<name>"`.
+    name: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -88,6 +90,7 @@ fn action(a: Action, ordered: bool) -> Result<Outgoing, String> {
         quote: a.reply,
         to: a.to,
         ordered,
+        name: a.name,
     })
 }
 
@@ -116,6 +119,9 @@ mod tests {
         assert!(out[0].quote);
         assert_eq!(out[1].to.as_deref(), Some("g@g.us"));
         assert_eq!(out[2].body, OutBody::React("👍".into()));
+
+        let named = json(r#"{"actions": [{"text": "menu", "name": "menu"}]}"#).unwrap();
+        assert_eq!(named[0].name.as_deref(), Some("menu"));
     }
 
     #[test]

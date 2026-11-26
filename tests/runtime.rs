@@ -473,3 +473,64 @@ async fn the_rpg_registration_example_runs_end_to_end() {
         "Personagens:\n- Aragorn (Mago), de Ana"
     );
 }
+
+fn react(rig: &mut Rig, chat: &str, from: &str, target: &str, emoji: &str) {
+    let target = target.to_owned();
+    let emoji = emoji.to_owned();
+    rig.say(chat, from, "", move |m| {
+        m.reaction = emoji;
+        m.reaction_target = Some(pb::MessageKey {
+            chat: jid(chat),
+            id: target,
+            from_me: true,
+            participant: None,
+        });
+    });
+}
+
+#[tokio::test]
+async fn reactions_reach_the_handler_for_the_message_reacted_to() {
+    let menu = r#"
+        bot "menu" {
+            account "principal"
+            listen { dm }
+            commands {
+                command "c" {
+                    reply "Reaja para escolher" name="escolha"
+                    reply "Outra mensagem"
+                }
+            }
+            on "reaction" message="escolha" { reply "escolha:{{reaction.emoji}}" }
+            on "reaction" { reply "minha:{{reaction.emoji}}:{{reaction.message}}" }
+        }
+    "#;
+    let anything = r#"
+        bot "tudo" {
+            account "principal"
+            listen { dm }
+            on "reaction" scope="all" { reply "tudo:{{reaction.emoji}}" }
+        }
+    "#;
+    let mut rig = rig("rt_reactions", &[menu, anything], Options::default()).await;
+    rig.dm("111@lid", "!c");
+    rig.texts(2).await;
+
+    react(&mut rig, "111@lid", "111@lid", "OUT1", "👍");
+    let texts = rig.texts(4).await;
+    // The named message has its own handler; the other bot hears every reaction.
+    let mut last_two = texts[2..].to_vec();
+    last_two.sort();
+    assert_eq!(last_two, ["escolha:👍", "tudo:👍"]);
+
+    react(&mut rig, "111@lid", "111@lid", "OUT2", "❤️");
+    let texts = rig.texts(6).await;
+    let mut last_two = texts[4..].to_vec();
+    last_two.sort();
+    assert_eq!(last_two, ["minha:❤️:", "tudo:❤️"]);
+
+    // Someone else's message: only `scope="all"` takes it.
+    react(&mut rig, "111@lid", "111@lid", "ALHEIA", "😂");
+    assert_eq!(rig.texts(7).await[6], "tudo:😂");
+    rig.settle().await;
+    assert_eq!(rig.sent().len(), 7);
+}

@@ -124,7 +124,8 @@ fn unknown_action_suggests_the_closest() {
 #[test]
 fn unknown_setting_suggests_the_closest() {
     has_error(&command("ask \"x\" int=\"y\""), "did you mean `into`");
-    has_error(&command("reply \"x\" to=\"y\""), "takes no `to=`");
+    has_error(&command("react \"x\" to=\"y\""), "takes no `to=`");
+    has_error(&command("reply \"x\" to=\"y\""), "it takes: name");
 }
 
 #[test]
@@ -433,4 +434,46 @@ fn errors_come_in_file_order() {
     let errors = parse(&source).unwrap_err();
     assert_eq!(errors.len(), 2);
     assert!(errors[0].offset < errors[1].offset);
+}
+
+#[test]
+fn sent_messages_can_be_named() {
+    let loaded = ok(&command(
+        "reply \"a\" name=\"menu\"\nsend \"b\" name=\"menu-2\"",
+    ));
+    let [Action::Reply { name: a, .. }, Action::Send { name: b, .. }] = body(&loaded) else {
+        panic!("{:?}", body(&loaded))
+    };
+    assert_eq!((a.as_deref(), b.as_deref()), (Some("menu"), Some("menu-2")));
+    has_error(&command("reply \"a\" name=\"um menu\""), "not a valid name");
+}
+
+#[test]
+fn reaction_handlers_pick_their_messages() {
+    use crate::contract::model::ReactionTarget;
+    let loaded = ok(&bot(
+        "on \"reaction\" message=\"menu\" { stop }\non \"reaction\" { stop }\non \"reaction\" scope=\"all\" { stop }",
+    ));
+    let targets: Vec<_> = loaded.on.iter().map(|h| h.target.clone()).collect();
+    assert_eq!(
+        targets,
+        [
+            ReactionTarget::Named("menu".into()),
+            ReactionTarget::Own,
+            ReactionTarget::All
+        ]
+    );
+    has_error(
+        &bot("on \"reaction\" { stop }\non \"reaction\" scope=\"bot\" { stop }"),
+        "more than once for the same messages",
+    );
+    has_error(
+        &bot("on \"call\" message=\"menu\" { stop }"),
+        "only `on \"reaction\"`",
+    );
+    has_error(
+        &bot("on \"reaction\" message=\"menu\" scope=\"all\" { stop }"),
+        "does not go with `scope=`",
+    );
+    ok(&bot("on \"reaction\" { reply \"{{reaction.message}}\" }"));
 }

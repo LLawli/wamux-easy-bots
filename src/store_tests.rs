@@ -160,6 +160,20 @@ fn positions_save_load_and_expire() {
 }
 
 #[test]
+fn sends_are_remembered_with_their_name_until_forgotten() {
+    let store = Store::open_in_memory().unwrap();
+    store.save_sent("M1", "rpg", Some("menu"), 1_000).unwrap();
+    store.save_sent("M2", "rpg", None, 5_000).unwrap();
+    assert_eq!(
+        store.sent_by("M1").unwrap(),
+        Some(("rpg".to_owned(), Some("menu".to_owned())))
+    );
+    assert_eq!(store.sent_by("M2").unwrap(), Some(("rpg".to_owned(), None)));
+    assert_eq!(store.forget_sent(2_000).unwrap(), 1);
+    assert_eq!(store.sent_by("M1").unwrap(), None);
+}
+
+#[test]
 fn polls_are_kept_with_their_secret() {
     let store = Store::open_in_memory().unwrap();
     let poll = super::SavedPoll {

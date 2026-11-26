@@ -29,6 +29,9 @@ pub struct Outgoing {
     pub to: Option<String>,
     /// Wait for WhatsApp to acknowledge it before anything else is sent.
     pub ordered: bool,
+    /// A name for the sent message, so reactions to it can be told apart
+    /// (`on "reaction" message="<name>"`).
+    pub name: Option<String>,
 }
 
 impl Outgoing {
@@ -38,6 +41,7 @@ impl Outgoing {
             quote,
             to: None,
             ordered: true,
+            name: None,
         }
     }
 }

@@ -76,6 +76,10 @@ enum Job {
 
 type QueueKey = (usize, String);
 
+/// How long the bot that sent a message is remembered: a reaction to an
+/// older message reaches only `on "reaction" scope="all"`.
+const SENT_KEPT: Duration = Duration::from_hours(24 * 30);
+
 pub struct Runtime {
     bots: Arc<Vec<LoadedBot>>,
     shared: Arc<Shared>,
@@ -335,6 +339,11 @@ async fn sweep(
     loop {
         ticks.tick().await;
         let now = handle::now_ms();
+        let store = Arc::clone(&shared.store);
+        let cutoff = now - i64::try_from(SENT_KEPT.as_millis()).unwrap_or(i64::MAX);
+        if let Ok(Err(e)) = tokio::task::spawn_blocking(move || store.forget_sent(cutoff)).await {
+            warn!("cannot forget old sends: {e}");
+        }
         for (i, loaded) in bots.iter().enumerate() {
             let store = Arc::clone(&shared.store);
             let name = loaded.bot.name.clone();

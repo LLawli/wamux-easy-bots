@@ -26,6 +26,13 @@ CREATE TABLE records (
     data  TEXT NOT NULL,
     UNIQUE (bot, store, key)
 );
+CREATE TABLE sent (
+    id      TEXT NOT NULL PRIMARY KEY,
+    bot     TEXT NOT NULL,
+    name    TEXT,
+    sent_ms INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX sent_by_time ON sent (sent_ms);
 CREATE TABLE polls (
     id       TEXT NOT NULL PRIMARY KEY,
     bot      TEXT NOT NULL,
@@ -199,6 +206,41 @@ impl Store {
         let mut statement = conn.prepare(&sql)?;
         let rows = statement.query_map(params_from_iter(values), |r| r.get::<_, String>(0))?;
         rows.map(|data| Ok(serde_json::from_str(&data?)?)).collect()
+    }
+
+    /// Remembers which bot sent a message, and the name it gave it, so a
+    /// reaction to it days later still finds its handler.
+    pub fn save_sent(
+        &self,
+        id: &str,
+        bot: &str,
+        name: Option<&str>,
+        now_ms: i64,
+    ) -> Result<(), StoreError> {
+        self.conn().execute(
+            "INSERT OR REPLACE INTO sent (id, bot, name, sent_ms) VALUES (?1, ?2, ?3, ?4)",
+            params![id, bot, name, now_ms],
+        )?;
+        Ok(())
+    }
+
+    /// The bot that sent a message, and the name it gave it.
+    pub fn sent_by(&self, id: &str) -> Result<Option<(String, Option<String>)>, StoreError> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT bot, name FROM sent WHERE id = ?1",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    /// Forgets sends older than `before_ms`; returns how many.
+    pub fn forget_sent(&self, before_ms: i64) -> Result<usize, StoreError> {
+        Ok(self
+            .conn()
+            .execute("DELETE FROM sent WHERE sent_ms < ?1", params![before_ms])?)
     }
 
     pub fn save_poll(&self, poll: &SavedPoll, now_ms: i64) -> Result<(), StoreError> {

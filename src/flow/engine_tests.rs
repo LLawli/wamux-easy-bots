@@ -431,3 +431,36 @@ fn flows_and_event_handlers_have_their_entry() {
     assert_eq!(entry_for_event(&bot, EventKind::Call), Some(Root::On(0)));
     assert_eq!(entry_for_event(&bot, EventKind::Reaction), None);
 }
+
+#[test]
+fn the_most_specific_reaction_handler_wins() {
+    use super::entry_for_reaction;
+    let source = "bot \"t\" { account \"a\"; listen { dm }; on \"reaction\" scope=\"all\" { stop }; on \"reaction\" { stop }; on \"reaction\" message=\"menu\" { stop } }";
+    let bot = parse(source).unwrap();
+    assert_eq!(
+        entry_for_reaction(&bot, true, Some("menu")),
+        Some(Root::On(2))
+    );
+    assert_eq!(
+        entry_for_reaction(&bot, true, Some("outro")),
+        Some(Root::On(1))
+    );
+    assert_eq!(entry_for_reaction(&bot, true, None), Some(Root::On(1)));
+    assert_eq!(
+        entry_for_reaction(&bot, false, Some("menu")),
+        Some(Root::On(0))
+    );
+
+    let only_own =
+        parse("bot \"t\" { account \"a\"; listen { dm }; on \"reaction\" { stop } }").unwrap();
+    assert_eq!(entry_for_reaction(&only_own, false, None), None);
+}
+
+#[tokio::test]
+async fn reply_and_send_carry_their_name() {
+    let bot = bot("reply \"a\" name=\"menu\"\nsend \"b\"");
+    let mut fx = Fake::default();
+    run(&bot, &mut fx).await;
+    assert_eq!(fx.sent[0].name.as_deref(), Some("menu"));
+    assert_eq!(fx.sent[1].name, None);
+}

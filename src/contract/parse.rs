@@ -11,8 +11,8 @@ use super::error::ContractError;
 use super::model::{
     Action, AnswerMode, Block, Bot, Command, Commands, CompareOp, Condition,
     DEFAULT_SCRIPT_TIMEOUT, DEFAULT_WHILE_LIMIT, EventHandler, EventKind, Expiry, ForSource,
-    Forward, Handler, Listen, ListenRule, Memory, MemoryMode, Output, Scope, Script, Store,
-    Trigger, Unknown,
+    Forward, Handler, Listen, ListenRule, Memory, MemoryMode, Output, ReactionTarget, Scope,
+    Script, Store, Trigger, Unknown,
 };
 use super::template::{Path, Template};
 
@@ -110,7 +110,11 @@ const EVENT_ROOTS: &[(&str, EventKind, &[&str])] = &[
         EventKind::Message,
         &["id", "text", "full-text", "mentions", "quoted.id"],
     ),
-    ("reaction", EventKind::Reaction, &["emoji", "target-id"]),
+    (
+        "reaction",
+        EventKind::Reaction,
+        &["emoji", "target-id", "message"],
+    ),
     ("vote", EventKind::PollVote, &["options"]),
     ("presence", EventKind::Presence, &["jid", "online", "state"]),
     ("receipt", EventKind::Receipt, &["type", "message-ids"]),
@@ -266,10 +270,19 @@ impl Parser {
             "forward" => parts.handler = self.forward(child, events).map(Handler::Forward),
             "on" => {
                 if let Some(handler) = self.on(child) {
-                    if parts.on.iter().any(|h| h.event == handler.event) {
+                    // Reactions may have one handler per target; other
+                    // events one handler each.
+                    if parts
+                        .on
+                        .iter()
+                        .any(|h| h.event == handler.event && h.target == handler.target)
+                    {
                         self.err(
                             node_span(child),
-                            format!("`on \"{}\"` appears more than once", handler.event.name()),
+                            format!(
+                                "`on \"{}\"` appears more than once for the same messages",
+                                handler.event.name()
+                            ),
                         );
                     } else {
                         parts.on.push(handler);
@@ -687,15 +700,56 @@ impl Parser {
 
     fn on(&mut self, node: &KdlNode) -> Option<EventHandler> {
         let usage = "on \"<event>\" { ... }";
-        let e = self.entries(node, Some(&[]));
+        let e = self.entries(node, Some(&["message", "scope"]));
         if !self.expect_args(node, &e, 1, usage) {
             return None;
         }
         let event = self.event_kind(e.args[0])?;
+        let target = self.reaction_target(node, &e, event)?;
         let children = self.children(node, usage)?;
         let mut scope = VarScope::new(vec![event]);
         let body = self.block(Some(children), &mut scope);
-        Some(EventHandler { event, body })
+        Some(EventHandler {
+            event,
+            body,
+            target,
+        })
+    }
+
+    fn reaction_target(
+        &mut self,
+        node: &KdlNode,
+        e: &Entries,
+        event: EventKind,
+    ) -> Option<ReactionTarget> {
+        match (e.prop("message"), e.prop("scope")) {
+            (None, None) => Some(ReactionTarget::Own),
+            _ if event != EventKind::Reaction => {
+                self.err(
+                    node_span(node),
+                    "only `on \"reaction\"` takes `message=` or `scope=`",
+                );
+                None
+            }
+            (Some(_), Some(_)) => {
+                self.err(
+                    node_span(node),
+                    "`message=` already picks the messages; it does not go with `scope=`",
+                );
+                None
+            }
+            (Some(message), None) => self.name_value(message).map(ReactionTarget::Named),
+            (None, Some(scope)) => {
+                self.keyword(scope, &[("all", true), ("bot", false)])
+                    .map(|all| {
+                        if all {
+                            ReactionTarget::All
+                        } else {
+                            ReactionTarget::Own
+                        }
+                    })
+            }
+        }
     }
 
     // ---- blocks and actions ----
@@ -752,7 +806,7 @@ impl Parser {
 
     fn action(&mut self, node: &KdlNode, scope: &mut VarScope) -> Option<Action> {
         match name(node) {
-            "reply" => self.text_action(node, scope).map(Action::Reply),
+            "reply" => self.reply(node, scope),
             "react" => self.text_action(node, scope).map(Action::React),
             "send" => self.send(node, scope),
             "ask" => self.ask(node, scope),
@@ -787,8 +841,19 @@ impl Parser {
         self.template(e.args[0], scope)
     }
 
+    fn reply(&mut self, node: &KdlNode, scope: &mut VarScope) -> Option<Action> {
+        let e = self.entries(node, Some(&["name"]));
+        self.no_children(node);
+        if !self.expect_args(node, &e, 1, "reply \"<text>\" name=\"<name>\"") {
+            return None;
+        }
+        let text = self.template(e.args[0], scope);
+        let name = self.message_name(&e);
+        Some(Action::Reply { text: text?, name })
+    }
+
     fn send(&mut self, node: &KdlNode, scope: &mut VarScope) -> Option<Action> {
-        let e = self.entries(node, Some(&["to"]));
+        let e = self.entries(node, Some(&["to", "name"]));
         self.no_children(node);
         if !self.expect_args(node, &e, 1, "send \"<text>\" to=\"<jid>\"") {
             return None;
@@ -798,7 +863,18 @@ impl Parser {
             Some(entry) => Some(self.template(entry, scope)?),
             None => None,
         };
-        Some(Action::Send { text: text?, to })
+        let name = self.message_name(&e);
+        Some(Action::Send {
+            text: text?,
+            to,
+            name,
+        })
+    }
+
+    /// `name="<name>"` of a sent message. An invalid one is reported, and
+    /// the load fails on it.
+    fn message_name(&mut self, e: &Entries) -> Option<String> {
+        e.prop("name").and_then(|entry| self.name_value(entry))
     }
 
     fn ask(&mut self, node: &KdlNode, scope: &mut VarScope) -> Option<Action> {

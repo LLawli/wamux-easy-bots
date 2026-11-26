@@ -201,6 +201,30 @@ on "call" { send "Não atendo ligações." }
 ```
 
 Events: `message`, `receipt`, `presence`, `reaction`, `poll-vote`, `call`.
+
+### Reactions
+
+A reaction reaches `on "reaction"` only when it is to a message this bot sent.
+A message sent with `name="<name>"` can have a handler of its own, which is how
+a bot offers several dialog trees, one per message:
+
+```kdl
+command "menu" {
+    reply "Reaja: 👍 para entrar, 👎 para sair" name="entrada"
+    reply "Reaja com a classe: 🗡️ 🔮 🏹" name="classe"
+}
+on "reaction" message="entrada" { if "{{reaction.emoji}}" equals="👍" { reply "Bem-vindo!" } }
+on "reaction" message="classe" { reply "Classe escolhida: {{reaction.emoji}}" }
+on "reaction" { reply "Reagiu a outra mensagem minha." }
+on "reaction" scope="all" { reply "Reagiu a qualquer mensagem." }
+```
+
+The most specific handler takes a reaction: the one naming the message, then
+the one for the bot's own messages, then `scope="all"` (any message in a
+listed conversation, the bot's or anyone's). `{{reaction.message}}` is the
+name of the reacted message, empty when it has none. The bot remembers who
+sent what for 30 days; a reaction to an older message reaches only
+`scope="all"`. A `forward` script gets reactions to the bot's own messages.
 Mentions and replies are not separate events: they are properties of a
 `message` (`message.mentions`, `message.quoted.id`). A new event kind is one
 entry in the event table of the code, its template variables, and a line here.
@@ -209,8 +233,8 @@ entry in the event table of the code, its template variables, and a line here.
 
 | Action | Effect |
 |---|---|
-| `reply "<text>"` | Sends to the conversation, quoting the message that started the run. |
-| `send "<text>" [to="<jid>"]` | Sends without quoting, to the conversation or to `to`. |
+| `reply "<text>" [name="<name>"]` | Sends to the conversation, quoting the message that started the run. `name` is for [reactions](#reactions). |
+| `send "<text>" [to="<jid>"] [name="<name>"]` | Sends without quoting, to the conversation or to `to`. |
 | `react "<emoji>"` | Reacts to the message that started the run. |
 | `ask "<text>" into="<var>" [answer=...] [timeout="<dur>"]` | Sends the question and waits for the person's answer. |
 | `poll "<question>" into="<var>" [multiple=#true] { option "<text>" ... }` | Sends a poll and waits for this person's vote: the option chosen, or the list of them with `multiple`. Taking a vote back keeps it waiting. |
@@ -295,7 +319,7 @@ Any string may contain `{{path}}`, replaced when the action runs. To write
 | `message.id`, `message.text` | The message; `text` has the leading mention of the bot removed |
 | `message.full-text` | The text exactly as sent |
 | `message.mentions`, `message.quoted.id` | Who it mentions; what it quotes |
-| `reaction.emoji`, `reaction.target-id` | On `reaction` |
+| `reaction.emoji`, `reaction.target-id`, `reaction.message` | On `reaction`; `message` is the reacted message's `name` |
 | `vote.options` | On `poll-vote`: the chosen options |
 | `presence.jid`, `presence.online`, `presence.state` | On `presence` |
 | `receipt.type`, `receipt.message-ids` | On `receipt` |
@@ -348,8 +372,8 @@ With `output "json"`, stdout is one JSON object:
 ```
 
 Each action has exactly one of `text`, `poll` or `react`, and optionally
-`reply` (quote the message that started the run; default `false`) and `to`
-(another conversation's jid).
+`reply` (quote the message that started the run; default `false`), `to`
+(another conversation's jid) and `name` (for [reactions](#reactions)).
 
 `ordered` (default `true`) sends each action only after the WhatsApp server
 acknowledged the previous one, so they arrive in the order written. If one

@@ -108,6 +108,14 @@ impl Context {
         ctx
     }
 
+    /// The name the bot gave the reacted message (`reaction.message`), empty
+    /// when it gave none or did not send it.
+    #[must_use]
+    pub fn with_reacted(mut self, name: Option<&str>) -> Self {
+        self.set("reaction.message", Value::text(name.unwrap_or_default()));
+        self
+    }
+
     /// The options a person chose in a poll (`vote.options`).
     #[must_use]
     pub fn with_vote(mut self, options: &[String]) -> Self {

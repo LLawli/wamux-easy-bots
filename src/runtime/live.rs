@@ -37,6 +37,7 @@ pub struct Live<'a> {
 impl Live<'_> {
     async fn deliver(&self, out: Outgoing) -> Result<Sent, String> {
         let relay = &self.shared.relay;
+        let name = out.name.clone();
         let to = out.to.clone().unwrap_or_else(|| self.ctx.chat.clone());
         if to.is_empty() {
             return Err("this event has no conversation to answer in".into());
@@ -97,6 +98,9 @@ impl Live<'_> {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .record_sent(self.bot, &key.id);
+        let id = key.id.clone();
+        self.blocking(move |s, bot| s.save_sent(&id, bot, name.as_deref(), now_ms()))
+            .await?;
         if out.ordered {
             self.shared.acks.wait(&key.id, ACK_TIMEOUT).await?;
         }

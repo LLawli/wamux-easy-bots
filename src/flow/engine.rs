@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use crate::contract::Bot;
 use crate::contract::model::{
     Action, AnswerMode, Block, CompareOp, Condition, DEFAULT_SCRIPT_TIMEOUT, EventKind, ForSource,
-    Handler, Output, Script, Unknown,
+    Handler, Output, ReactionTarget, Script, Unknown,
 };
 use crate::contract::template::{Part, Path, Template};
 
@@ -162,6 +162,25 @@ pub fn entry_for_message(bot: &Bot, text: &str) -> Entry {
 /// The `on` handler of this bot for an event kind.
 pub fn entry_for_event(bot: &Bot, kind: EventKind) -> Option<Root> {
     bot.on.iter().position(|h| h.event == kind).map(Root::On)
+}
+
+/// The `on "reaction"` for a reaction to a message: the one naming that
+/// message, else the one for the bot's own messages, else `scope="all"`.
+/// `own` says whether this bot sent the message, `name` what it named it.
+pub fn entry_for_reaction(bot: &Bot, own: bool, name: Option<&str>) -> Option<Root> {
+    let rank = |target: &ReactionTarget| match target {
+        ReactionTarget::Named(n) if own && Some(n.as_str()) == name => Some(0),
+        ReactionTarget::Own if own => Some(1),
+        ReactionTarget::All => Some(2),
+        ReactionTarget::Named(_) | ReactionTarget::Own => None,
+    };
+    bot.on
+        .iter()
+        .enumerate()
+        .filter(|(_, h)| h.event == EventKind::Reaction)
+        .filter_map(|(i, h)| rank(&h.target).map(|r| (r, i)))
+        .min()
+        .map(|(_, i)| Root::On(i))
 }
 
 /// Starts a run at `root`.
@@ -389,6 +408,7 @@ impl<E: Effects> Run<'_, E> {
                     quote: false,
                     to: None,
                     ordered: true,
+                    name: None,
                 };
                 let sent = self.fx.send(poll).await?;
                 Ok(Wait {
@@ -408,13 +428,17 @@ impl<E: Effects> Run<'_, E> {
     /// The actions that do something outside the flow and then go on.
     async fn effect(&mut self, action: &Action, cur: &mut Cursor) -> Result<(), String> {
         match action {
-            Action::Reply(text) => {
-                let text = self.render(text, &cur.vars);
-                self.fx.send(Outgoing::text(text, true)).await?;
+            Action::Reply { text, name } => {
+                let out = Outgoing {
+                    name: name.clone(),
+                    ..Outgoing::text(self.render(text, &cur.vars), true)
+                };
+                self.fx.send(out).await?;
             }
-            Action::Send { text, to } => {
+            Action::Send { text, to, name } => {
                 let out = Outgoing {
                     to: to.as_ref().map(|t| self.render(t, &cur.vars)),
+                    name: name.clone(),
                     ..Outgoing::text(self.render(text, &cur.vars), false)
                 };
                 self.fx.send(out).await?;
@@ -425,6 +449,7 @@ impl<E: Effects> Run<'_, E> {
                     quote: false,
                     to: None,
                     ordered: true,
+                    name: None,
                 };
                 self.fx.send(out).await?;
             }

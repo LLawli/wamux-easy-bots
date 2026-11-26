@@ -139,6 +139,20 @@ pub enum Output {
 pub struct EventHandler {
     pub event: EventKind,
     pub body: Block,
+    /// For `on "reaction"`: which messages' reactions it takes.
+    pub target: ReactionTarget,
+}
+
+/// Which reactions an `on "reaction"` takes (docs/contract.md, "on").
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum ReactionTarget {
+    /// Reactions to this bot's own messages.
+    #[default]
+    Own,
+    /// Reactions to the bot's messages sent with `name="<name>"`.
+    Named(String),
+    /// Reactions to any message in a listed conversation.
+    All,
 }
 
 /// Adding an event kind: a variant here, its entry in [`EventKind::ALL`], its
@@ -182,10 +196,15 @@ pub type Block = Vec<Action>;
 
 #[derive(Debug, Clone)]
 pub enum Action {
-    Reply(Template),
+    Reply {
+        text: Template,
+        /// Names the sent message, for `on "reaction" message="<name>"`.
+        name: Option<String>,
+    },
     Send {
         text: Template,
         to: Option<Template>,
+        name: Option<String>,
     },
     React(Template),
     Ask {
