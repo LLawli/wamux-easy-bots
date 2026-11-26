@@ -356,3 +356,29 @@ fn nothing_the_account_sends_reaches_a_bot() {
         []
     );
 }
+
+#[test]
+fn a_reaction_taken_back_reaches_no_bot() {
+    let router = Router::new(
+        &[bot("r", "dm", "on \"reaction\" scope=\"all\" { stop }")],
+        &accounts(),
+    )
+    .unwrap();
+    let taken_back = Reaction {
+        key: MessageRef {
+            chat: "111@lid".into(),
+            id: "R1".into(),
+            ..MessageRef::default()
+        },
+        sender: Sender {
+            jid: "111@lid".into(),
+            ..Sender::default()
+        },
+        emoji: String::new(),
+        target: MessageRef::default(),
+    };
+    assert_eq!(
+        routed(&router, &on("acc-1", EventBody::Reaction(taken_back))),
+        []
+    );
+}

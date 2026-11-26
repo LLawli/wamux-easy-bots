@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `save`/`delete` with an empty key silently wrote or removed the wrong
   record. An empty key now fails the run.
 
+- Taking a reaction back no longer runs `on "reaction"` with an empty emoji.
+
 ### Added
 
 - The bot file format: one KDL file per bot, with access rules, per-person

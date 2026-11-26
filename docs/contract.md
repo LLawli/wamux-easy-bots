@@ -241,7 +241,9 @@ on "reaction" scope="all" { reply "Reagiu a qualquer mensagem." }
 The most specific handler takes a reaction: the one naming the message, then
 the one for the bot's own messages, then `scope="all"` (any message in a
 listed conversation, the bot's or anyone's). `{{reaction.message}}` is the
-name of the reacted message, empty when it has none. The bot remembers who
+name of the reacted message, empty when it has none. `{{reaction.target-id}}`
+is the reacted message's full id. Changing a reaction is a new reaction;
+taking one back reaches no bot. The bot remembers who
 sent what for 30 days; a reaction to an older message reaches only
 `scope="all"`. A `forward` script gets reactions to the bot's own messages.
 Mentions and replies are not separate events: they are properties of a

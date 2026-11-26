@@ -158,8 +158,17 @@ impl Router {
             .unwrap_or_default();
         match &event.body {
             EventBody::Message(m) => self.route_message(&event.account, m, &me),
-            EventBody::Reaction(r) if !r.key.from_me && !self.sent.has(&r.key.id) => self
-                .route_in_conversation(&event.account, EventKind::Reaction, &r.key.chat, &r.sender),
+            // A reaction taken back arrives with no emoji: nothing was chosen.
+            EventBody::Reaction(r)
+                if !r.key.from_me && !r.emoji.is_empty() && !self.sent.has(&r.key.id) =>
+            {
+                self.route_in_conversation(
+                    &event.account,
+                    EventKind::Reaction,
+                    &r.key.chat,
+                    &r.sender,
+                )
+            }
             EventBody::Receipt(r) => {
                 let reader = Sender {
                     jid: r.sender.clone(),
