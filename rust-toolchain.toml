@@ -1,0 +1,7 @@
+# Exact stable release, so every machine and CI lint and build with the same
+# compiler. Bump it on purpose (and fix what the new clippy finds) in its own
+# change, together with `rust-version` in Cargo.toml.
+[toolchain]
+channel = "1.100.0"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

@@ -1,0 +1,16 @@
+{
+  "name": "wamux-easy-bots-dev",
+  "private": true,
+  "description": "Development tooling only: Husky installs the Git hooks. The project itself is Rust.",
+  "license": "MIT OR Apache-2.0",
+  "scripts": {
+    "prepare": "husky"
+  },
+  "devDependencies": {
+    "husky": "9.1.7"
+  },
+  "engines": {
+    "node": ">=26.13.1"
+  },
+  "packageManager": "npm@11.20.0"
+}

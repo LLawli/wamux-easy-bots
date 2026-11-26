@@ -1,0 +1,7 @@
+# Stable options only, so `cargo fmt` gives the same result on the pinned
+# toolchain and in any editor. style_edition is set here too because an editor
+# running rustfmt directly does not read the edition from Cargo.toml.
+style_edition = "2024"
+newline_style = "Unix"
+use_field_init_shorthand = true
+use_try_shorthand = true

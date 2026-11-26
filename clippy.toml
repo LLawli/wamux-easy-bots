@@ -1,0 +1,5 @@
+allow-unwrap-in-tests = true
+allow-dbg-in-tests = true
+# Proper names the pedantic doc_markdown lint would otherwise want in
+# backticks. ".." keeps clippy's default list.
+doc-valid-idents = ["WhatsApp", ".."]

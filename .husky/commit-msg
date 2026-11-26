@@ -1,0 +1,2 @@
+# shellcheck shell=sh
+scripts/check-commit-msg.sh "$1"

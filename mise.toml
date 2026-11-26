@@ -1,0 +1,9 @@
+# Versions of the development tools. CI installs exactly these through
+# jdx/mise-action. Rust itself is pinned in rust-toolchain.toml and installed
+# by rustup.
+[tools]
+actionlint = "1.7.12"
+cargo-deny = "0.20.2"
+# Only for Husky (Git hooks); the project itself has no JavaScript.
+node = "26.13.1"
+shellcheck = "0.11.0"

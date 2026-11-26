@@ -1,0 +1,16 @@
+/target
+/node_modules
+
+# Local configuration with secrets or infrastructure details. Each one has a
+# committed `.example` twin with placeholder values.
+.env
+.env.*
+!.env.example
+/config/*.env
+!/config/*.env.example
+
+# Agent and editor state
+/.claude/settings.local.json
+.idea/
+.vscode/
+*.swp

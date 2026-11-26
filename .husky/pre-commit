@@ -1,0 +1,10 @@
+# shellcheck shell=sh
+# Fast gates before every commit: formatting and lints. The full suite runs in
+# pre-push. Under jj this runs on `jj commit` and `jj describe` (see
+# CONTRIBUTING.md). Skip once with HUSKY=0.
+
+if ! cargo fmt --all --check; then
+  echo "pre-commit: run 'cargo fmt --all' (or 'jj fix')" >&2
+  exit 1
+fi
+cargo clippy --all-targets --all-features --locked --quiet -- -D warnings

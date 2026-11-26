@@ -1,0 +1,40 @@
+# cargo-deny: security advisories (the RustSec database, same as cargo-audit),
+# licenses, banned crates and dependency sources. Run by scripts/ci.sh.
+
+[graph]
+all-features = true
+
+[advisories]
+# Every entry needs a comment saying why it is safe to ignore and when to drop it.
+ignore = []
+
+[licenses]
+# Permissive licenses compatible with shipping under MIT OR Apache-2.0.
+# Add a license here only after checking it, never to silence the gate.
+allow = [
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "MIT",
+  "Unicode-3.0",
+  "Zlib",
+]
+confidence-threshold = 0.8
+# The list above is policy, not an inventory: a license no dependency uses yet
+# is not an error.
+unused-allowed-license = "allow"
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# The crate itself is not published, so its path dependencies may stay unversioned.
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+# A git dependency must be listed here explicitly.
+allow-git = []
