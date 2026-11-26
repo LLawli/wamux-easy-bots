@@ -44,6 +44,11 @@ impl Context {
         ctx.set("bot.name", Value::text(bot));
         ctx.set("bot.account", Value::text(account));
         match &event.body {
+            // `vote.options` comes once the vote is opened (`with_vote`).
+            EventBody::PollVote(v) => {
+                ctx.conversation(&v.key.chat);
+                ctx.sender(&v.sender);
+            }
             EventBody::Message(m) => {
                 ctx.conversation(&m.key.chat);
                 ctx.sender(&m.sender);
@@ -168,6 +173,7 @@ fn kind_of(body: &EventBody) -> Option<EventKind> {
     match body {
         EventBody::Message(_) => Some(EventKind::Message),
         EventBody::Reaction(_) => Some(EventKind::Reaction),
+        EventBody::PollVote(_) => Some(EventKind::PollVote),
         EventBody::Receipt(_) => Some(EventKind::Receipt),
         EventBody::Presence(_) => Some(EventKind::Presence),
         EventBody::Call(_) => Some(EventKind::Call),

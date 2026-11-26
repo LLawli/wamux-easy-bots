@@ -218,3 +218,74 @@ async fn an_unknown_counterpart_is_none() {
     let relay = Relay::connect(fake.socket()).await.unwrap();
     assert_eq!(relay.counterpart("acc-1", "9@lid").await.unwrap(), None);
 }
+
+#[tokio::test]
+async fn opens_a_vote_with_the_polls_secret() {
+    let fake = FakeRelay::start("open_vote");
+    fake.answer(
+        "AggregatePollVotes",
+        &pb::PollTally {
+            results: vec![
+                pb::PollOptionResult {
+                    option: "Mago".into(),
+                    voters: vec![pb::Jid {
+                        value: "111@lid".into(),
+                    }],
+                },
+                pb::PollOptionResult {
+                    option: "Ladino".into(),
+                    voters: vec![],
+                },
+            ],
+            undecryptable: 0,
+        },
+    );
+    let relay = Relay::connect(fake.socket()).await.unwrap();
+    let options = ["Mago".to_owned(), "Ladino".to_owned()];
+    let chosen = relay
+        .open_vote(
+            "acc-1",
+            "P1",
+            "999@lid",
+            &[7; 32],
+            &options,
+            "111@lid",
+            &[1],
+            &[2],
+        )
+        .await
+        .unwrap();
+    assert_eq!(chosen, Some(vec!["Mago".to_owned()]));
+    let [request]: [pb::AggregatePollVotesRequest; 1] =
+        fake.requests("AggregatePollVotes").try_into().unwrap();
+    assert_eq!(request.poll_creator, jid("999@lid"));
+    assert_eq!(request.votes[0].voter, jid("111@lid"));
+    assert_eq!(request.message_secret, vec![7; 32]);
+}
+
+#[tokio::test]
+async fn a_vote_that_does_not_open_is_none() {
+    let fake = FakeRelay::start("open_vote_fails");
+    fake.answer(
+        "AggregatePollVotes",
+        &pb::PollTally {
+            results: vec![],
+            undecryptable: 1,
+        },
+    );
+    let relay = Relay::connect(fake.socket()).await.unwrap();
+    let opened = relay
+        .open_vote(
+            "acc-1",
+            "P1",
+            "999@lid",
+            &[7; 32],
+            &[],
+            "111@lid",
+            &[1],
+            &[2],
+        )
+        .await
+        .unwrap();
+    assert_eq!(opened, None);
+}

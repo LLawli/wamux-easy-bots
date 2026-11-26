@@ -19,7 +19,7 @@ wamux socket ──> relay ──> router ──> position queue ──> flow en
 | `runtime` | Reads the stream, routes, and runs one queue per position, so a person's messages are handled in order and different people in parallel. Waits for server acks, sweeps expired positions, follows presence. |
 | `flow` | Runs a bot's actions. A position is a `Cursor` (stack of blocks, loop counters, variables) that serializes, so a flow waiting on an `ask` survives a restart. Everything outside goes through the `Effects` trait. |
 | `script` | Child processes, never a shell; stdin is the event as JSON. |
-| `store` | SQLite: stores (records as JSON, expression indexes on declared fields) and saved positions. |
+| `store` | SQLite: stores (records as JSON, expression indexes on declared fields), saved positions, and the polls the bots sent with the secret their votes open with. |
 | `load`, `main.rs` | Finding the bot files and the command line. |
 
 ## Decisions
@@ -31,6 +31,11 @@ wamux socket ──> relay ──> router ──> position queue ──> flow en
   and a search by a record's field ~6000x faster with an expression index.
 - **Ordered sends wait for the server's ack**, because wamux answers a send
   when it leaves, not when WhatsApp took it.
+- **Votes are opened by wamux** (`AggregatePollVotes`) with the secret kept
+  when the poll was sent. The key depends on the creator and voter pair, and
+  a poll this account sends is created under its `@lid`, so that pair is
+  tried first. The vote itself is read out of the raw `wa.Message` with
+  `waproto` 0.6, the last on prost 0.14, as wamux-omarchy does.
 - **wamux-proto from a release tag** of the wamux repository (it is not on
   crates.io), the same pin wamux-omarchy uses.
 

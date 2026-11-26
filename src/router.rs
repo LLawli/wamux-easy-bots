@@ -183,9 +183,12 @@ impl Router {
                 .filter(|(_, bot)| bot.presence.iter().any(|c| jid::names(c, &p.jid)))
                 .map(|(i, _)| delivery(i, EventKind::Presence, true, None))
                 .collect(),
-            EventBody::Reaction(_) | EventBody::ServerAck(_) | EventBody::Connection(_) => {
-                Vec::new()
-            }
+            // A vote goes to the bot that sent the poll, which only the store
+            // remembers for long enough; the runtime routes it.
+            EventBody::Reaction(_)
+            | EventBody::PollVote(_)
+            | EventBody::ServerAck(_)
+            | EventBody::Connection(_) => Vec::new(),
         }
     }
 

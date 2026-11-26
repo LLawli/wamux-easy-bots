@@ -160,6 +160,23 @@ fn positions_save_load_and_expire() {
 }
 
 #[test]
+fn polls_are_kept_with_their_secret() {
+    let store = Store::open_in_memory().unwrap();
+    let poll = super::SavedPoll {
+        id: "P1".into(),
+        bot: "rpg".into(),
+        account: "acc-1".into(),
+        chat: "g@g.us".into(),
+        secret: vec![7; 32],
+        options: vec!["Mago".into(), "Ladino".into()],
+        multiple: false,
+    };
+    store.save_poll(&poll, 1_000).unwrap();
+    assert_eq!(store.poll("P1").unwrap(), Some(poll));
+    assert_eq!(store.poll("P2").unwrap(), None);
+}
+
+#[test]
 fn data_survives_reopening_the_file() {
     let path = std::env::temp_dir().join(format!(
         "wamux-easy-bots-store-{}.sqlite",

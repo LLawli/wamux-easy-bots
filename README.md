@@ -9,9 +9,6 @@ can hand off to a script in any language whose output becomes the reply.
 It is for people who already run wamux and want bots on it, including people
 without much technical background.
 
-> Early version: votes on a bot's polls are not read yet, so a `poll` in a
-> flow waits forever (until the position expires).
-
 ## Install
 
 It needs [wamux](https://github.com/LLawli/wamux) 0.2.2 or later, running on

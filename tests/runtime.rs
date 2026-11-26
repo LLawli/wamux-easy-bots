@@ -39,7 +39,18 @@ impl Drop for Rig {
 }
 
 async fn rig(name: &str, bots: &[&str], options: Options) -> Rig {
+    rig_with(name, bots, options, |_| {}).await
+}
+
+/// A rig whose fake relay `script` prepares before the bots start.
+async fn rig_with(
+    name: &str,
+    bots: &[&str],
+    options: Options,
+    script: impl FnOnce(&FakeRelay),
+) -> Rig {
     let fake = FakeRelay::start(name);
+    script(&fake);
     fake.answer(
         "ListAccounts",
         &pb::ListAccountsResponse {
@@ -297,4 +308,168 @@ async fn a_waiting_position_expires() {
     rig.dm("111@lid", "Ana");
     rig.settle().await;
     assert_eq!(rig.sent().len(), 2);
+}
+
+/// A vote from `from` on poll `poll`, as WhatsApp delivers it: a message whose
+/// raw bytes are a `pollUpdateMessage`.
+fn vote(rig: &mut Rig, chat: &str, from: &str, poll: &str) {
+    use prost::Message as _;
+    use waproto::whatsapp as wa;
+    let raw = wa::Message {
+        poll_update_message: Some(wa::message::PollUpdateMessage {
+            poll_creation_message_key: Some(wa::MessageKey {
+                remote_jid: Some(chat.into()),
+                from_me: Some(true),
+                id: Some(poll.into()),
+                participant: None,
+            }),
+            vote: Some(wa::message::PollEncValue {
+                enc_payload: Some(vec![5; 40]),
+                enc_iv: Some(vec![6; 12]),
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+    .encode_to_vec();
+    rig.say(chat, from, "", |m| m.raw_message = raw);
+}
+
+const OWN_LID: &str = "999@lid";
+
+/// wamux knows the account's `@lid`, as it does once the account has paired.
+fn own_lid(fake: &FakeRelay) {
+    let phone = format!("{OWN_PHONE}@s.whatsapp.net");
+    fake.answer(
+        "ResolveLidPn",
+        &pb::ResolveLidPnResponse {
+            results: vec![pb::LidPnResult {
+                query: jid(&phone),
+                found: true,
+                mapping: Some(pb::LidPnMapping {
+                    lid: jid(OWN_LID),
+                    pn: jid(&phone),
+                    ..Default::default()
+                }),
+            }],
+        },
+    );
+}
+
+fn tally(option: &str, voter: &str) -> pb::PollTally {
+    pb::PollTally {
+        results: vec![pb::PollOptionResult {
+            option: option.into(),
+            voters: vec![pb::Jid {
+                value: voter.into(),
+            }],
+        }],
+        undecryptable: 0,
+    }
+}
+
+#[tokio::test]
+async fn a_vote_answers_the_poll_the_flow_waits_on() {
+    let bot = r#"
+        bot "classes" {
+            account "principal"
+            listen { dm }
+            commands {
+                command "c" {
+                    poll "Classe?" into="classe" { option "Mago"; option "Ladino" }
+                    reply "Escolheu {{classe}}"
+                }
+            }
+        }
+    "#;
+    let mut rig = rig_with("rt_poll", &[bot], Options::default(), |fake| {
+        own_lid(fake);
+        fake.answer("AggregatePollVotes", &tally("Mago", "111@lid"));
+    })
+    .await;
+    rig.dm("111@lid", "!c");
+    wait_until(|| {
+        !rig.fake
+            .requests::<pb::SendPollRequest>("SendPoll")
+            .is_empty()
+    })
+    .await;
+    let poll: Vec<pb::SendPollRequest> = rig.fake.requests("SendPoll");
+    assert_eq!(poll[0].options, ["Mago", "Ladino"]);
+
+    vote(&mut rig, "111@lid", "111@lid", "OUT1");
+    assert_eq!(rig.texts(1).await, ["Escolheu Mago"]);
+    let opened: Vec<pb::AggregatePollVotesRequest> = rig.fake.requests("AggregatePollVotes");
+    assert_eq!(
+        opened[0].poll_creator,
+        jid(OWN_LID),
+        "the account's own polls are created under its @lid"
+    );
+    assert_eq!(opened[0].message_secret, vec![1; 32]);
+}
+
+#[tokio::test]
+async fn a_vote_on_a_poll_no_bot_sent_is_ignored() {
+    let mut rig = rig("rt_foreign_poll", &[ASK_BOT], Options::default()).await;
+    vote(&mut rig, "111@lid", "111@lid", "ALHEIA");
+    rig.settle().await;
+    let opened: Vec<pb::AggregatePollVotesRequest> = rig.fake.requests("AggregatePollVotes");
+    assert_eq!(opened, []);
+    assert_eq!(rig.sent(), []);
+}
+
+/// The `cadastro-rpg` example, as shipped, from `!cadastro` to `!lista`.
+#[tokio::test]
+async fn the_rpg_registration_example_runs_end_to_end() {
+    let source = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/cadastro-rpg/bot.kdl"),
+    )
+    .unwrap();
+    let mut rig = rig_with("rt_example_rpg", &[&source], Options::default(), |fake| {
+        own_lid(fake);
+        fake.answer("AggregatePollVotes", &tally("Mago", "111@lid"));
+    })
+    .await;
+    let own = format!("{OWN_PHONE}@s.whatsapp.net");
+    let mention = |m: &mut pb::InboundMessage| {
+        m.mentions = vec![pb::Mention { jid: jid(&own) }];
+    };
+    let reply_to = |id: &'static str| {
+        move |m: &mut pb::InboundMessage| {
+            m.quote = Some(pb::QuoteContext {
+                quoted: Some(pb::MessageKey {
+                    chat: jid(GROUP),
+                    id: id.into(),
+                    from_me: true,
+                    participant: None,
+                }),
+                participant: None,
+            });
+        }
+    };
+
+    rig.say(
+        GROUP,
+        "111@lid",
+        &format!("@{OWN_PHONE} !cadastro"),
+        mention,
+    );
+    assert_eq!(rig.texts(1).await, ["Qual o nome do personagem?"]);
+    rig.say(GROUP, "111@lid", "Aragorn", reply_to("OUT1"));
+    wait_until(|| {
+        !rig.fake
+            .requests::<pb::SendPollRequest>("SendPoll")
+            .is_empty()
+    })
+    .await;
+    vote(&mut rig, GROUP, "111@lid", "OUT2");
+    assert_eq!(rig.texts(2).await[1], "Confirma Aragorn, Mago? (sim/não)");
+    rig.say(GROUP, "111@lid", "Sim ", reply_to("OUT3"));
+    assert_eq!(rig.texts(3).await[2], "Aragorn, Mago, cadastrado!");
+
+    rig.say(GROUP, "111@lid", &format!("@{OWN_PHONE} !lista"), mention);
+    assert_eq!(
+        rig.texts(4).await[3],
+        "Personagens:\n- Aragorn (Mago), de Ana"
+    );
 }

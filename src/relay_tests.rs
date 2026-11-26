@@ -185,3 +185,57 @@ fn events_the_bots_do_not_use_are_dropped() {
     assert!(from_envelope(envelope(other)).is_none());
     assert!(from_envelope(pb::EventEnvelope::default()).is_none());
 }
+
+#[test]
+fn a_vote_inside_a_wrapper_is_a_poll_vote_event() {
+    use prost::Message as _;
+    use waproto::whatsapp as wa;
+    let vote = wa::Message {
+        poll_update_message: Some(wa::message::PollUpdateMessage {
+            poll_creation_message_key: Some(wa::MessageKey {
+                remote_jid: Some("g@g.us".into()),
+                from_me: Some(true),
+                id: Some("P1".into()),
+                participant: None,
+            }),
+            vote: Some(wa::message::PollEncValue {
+                enc_payload: Some(vec![1, 2, 3]),
+                enc_iv: Some(vec![9; 12]),
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let wrapped = wa::Message {
+        ephemeral_message: Some(Box::new(wa::message::FutureProofMessage {
+            message: Some(Box::new(vote)),
+        })),
+        ..Default::default()
+    };
+    let m = pb::InboundMessage {
+        key: Some(key("g@g.us", "V1")),
+        sender: jid("111@lid"),
+        raw_message: wrapped.encode_to_vec(),
+        ..Default::default()
+    };
+    let EventBody::PollVote(v) = body(pb::event_envelope::Event::Message(m)) else {
+        panic!("expected a vote")
+    };
+    assert_eq!((v.poll.id.as_str(), v.poll.from_me), ("P1", true));
+    assert_eq!((v.enc_payload, v.enc_iv), (vec![1, 2, 3], vec![9; 12]));
+    assert_eq!(v.sender.jid, "111@lid");
+}
+
+#[test]
+fn a_message_whose_raw_bytes_are_not_a_vote_stays_a_message() {
+    let m = pb::InboundMessage {
+        key: Some(key("x@lid", "M9")),
+        text: "oi".into(),
+        raw_message: vec![0xff, 0x00, 0x13],
+        ..Default::default()
+    };
+    assert!(matches!(
+        body(pb::event_envelope::Event::Message(m)),
+        EventBody::Message(_)
+    ));
+}

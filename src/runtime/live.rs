@@ -9,9 +9,10 @@ use crate::flow::{Context, Effects, OutBody, Outgoing, Record, ScriptCall, Scrip
 use crate::relay::Relay;
 use crate::router::Router;
 use crate::script;
-use crate::store::{Store, StoreError};
+use crate::store::{SavedPoll, Store, StoreError};
 
 use super::acks::{ACK_TIMEOUT, Acks};
+use super::handle::now_ms;
 
 /// What every bot's runs share.
 pub struct Shared {
@@ -47,14 +48,20 @@ impl Live<'_> {
             .as_ref()
             .filter(|_| out.quote && out.to.is_none());
         let key = match out.body {
-            OutBody::Text(text) => relay.send_text(self.account, &to, &text, quote).await,
+            OutBody::Text(text) => relay
+                .send_text(self.account, &to, &text, quote)
+                .await
+                .map_err(|e| e.to_string())?,
             OutBody::React(emoji) => {
                 let target = self
                     .ctx
                     .message
                     .as_ref()
                     .ok_or("this event has no message to react to")?;
-                relay.send_reaction(self.account, target, &emoji).await
+                relay
+                    .send_reaction(self.account, target, &emoji)
+                    .await
+                    .map_err(|e| e.to_string())?
             }
             OutBody::Poll {
                 question,
@@ -66,13 +73,25 @@ impl Live<'_> {
                 } else {
                     1
                 };
-                relay
+                let poll = relay
                     .send_poll(self.account, &to, &question, &options, selectable)
                     .await
-                    .map(|poll| poll.key)
+                    .map_err(|e| e.to_string())?;
+                // Its votes can only ever be opened with this secret.
+                let saved = SavedPoll {
+                    id: poll.key.id.clone(),
+                    bot: self.bot_name.to_owned(),
+                    account: self.account.to_owned(),
+                    chat: to.clone(),
+                    secret: poll.secret,
+                    options,
+                    multiple,
+                };
+                self.blocking(move |s, _| s.save_poll(&saved, now_ms()))
+                    .await?;
+                poll.key
             }
-        }
-        .map_err(|e| e.to_string())?;
+        };
         self.shared
             .router
             .lock()

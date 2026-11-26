@@ -15,6 +15,7 @@ pub struct Event {
 pub enum EventBody {
     Message(Message),
     Reaction(Reaction),
+    PollVote(PollVote),
     Receipt(Receipt),
     Presence(Presence),
     Call(Call),
@@ -100,6 +101,18 @@ pub struct Reaction {
     /// Empty when the reaction was removed.
     pub emoji: String,
     pub target: MessageRef,
+}
+
+/// A vote on a poll, still encrypted: only the secret the poll was sent with
+/// opens it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PollVote {
+    pub key: MessageRef,
+    pub sender: Sender,
+    /// The poll voted on.
+    pub poll: MessageRef,
+    pub enc_payload: Vec<u8>,
+    pub enc_iv: Vec<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

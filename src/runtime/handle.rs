@@ -7,13 +7,13 @@ use tracing::warn;
 
 use crate::contract::Bot;
 use crate::contract::model::{AnswerMode, EventKind, Forward, Handler, Output, Unknown};
-use crate::event::{Event, EventBody};
+use crate::event::{Event, EventBody, PollVote};
 use crate::flow::engine::{entry_for_event, entry_for_message, render_plain, resume, start};
 use crate::flow::{
     Awaiting, Context, Cursor, Effects, Entry, Outcome, Outgoing, ScriptCall, Value, output,
 };
 use crate::router::Delivery;
-use crate::store::Position;
+use crate::store::{Position, SavedPoll};
 
 use super::live::{Live, Shared};
 use super::{Job, LoadedBot};
@@ -60,6 +60,10 @@ async fn on_event(
     shared: &Shared,
 ) {
     let spec = &loaded.bot;
+    if delivery.kind == EventKind::PollVote {
+        on_vote(loaded, bot, position, event, shared).await;
+        return;
+    }
     let ctx = Context::new(&spec.name, &event.account, event, delivery.text.as_deref());
     let mut live = Live {
         shared,
@@ -126,6 +130,119 @@ async fn on_message(
         }
         Entry::Ignore => {}
     }
+}
+
+/// A vote on one of this bot's polls: it answers the `poll` the voter's flow
+/// waits on, or else goes to `on "poll-vote"` or the `forward` script.
+async fn on_vote(loaded: &LoadedBot, bot: usize, position: &str, event: &Event, shared: &Shared) {
+    let spec = &loaded.bot;
+    let EventBody::PollVote(vote) = &event.body else {
+        return;
+    };
+    let store = Arc::clone(&shared.store);
+    let id = vote.poll.id.clone();
+    let Ok(Ok(Some(poll))) = tokio::task::spawn_blocking(move || store.poll(&id)).await else {
+        warn!(
+            "bot `{}`: poll {} is not on record",
+            spec.name, vote.poll.id
+        );
+        return;
+    };
+    let Some(chosen) = open_vote(shared, &poll, vote).await else {
+        warn!(
+            "bot `{}`: a vote on poll {} does not open",
+            spec.name, poll.id
+        );
+        return;
+    };
+    // Taking a vote back leaves nothing chosen; the flow keeps waiting.
+    if chosen.is_empty() {
+        return;
+    }
+    let ctx = Context::new(&spec.name, &event.account, event, None).with_vote(&chosen);
+    let mut live = Live {
+        shared,
+        bot,
+        bot_name: &spec.name,
+        account: &event.account,
+        dir: loaded.dir.clone(),
+        ctx: &ctx,
+    };
+    if let Some(Handler::Forward(forward)) = &spec.handler {
+        if forward.events.contains(&EventKind::PollVote) {
+            run_forward(spec, forward, &ctx, &mut live).await;
+        }
+        return;
+    }
+    if let Some(mut cursor) = load(&live, position).await
+        && matches!(
+            cursor.waiting.as_ref().map(|w| &w.awaiting),
+            Some(Awaiting::Vote { poll: waited, .. }) if *waited == poll.id
+        )
+    {
+        let answer = if poll.multiple {
+            Value::List(chosen.iter().map(Value::text).collect())
+        } else {
+            Value::text(&chosen[0])
+        };
+        let outcome = resume(spec, &mut cursor, answer, &ctx, &mut live).await;
+        save(&live, position, &cursor, outcome).await;
+        return;
+    }
+    if let Some(root) = entry_for_event(spec, EventKind::PollVote) {
+        let (cursor, outcome) = start(spec, root, &ctx, &mut live).await;
+        save(&live, &format!("on:poll-vote:{position}"), &cursor, outcome).await;
+    }
+}
+
+/// The options the voter chose. The vote's key is derived from the poll's
+/// creator and the voter, in the namespace WhatsApp used: a poll this account
+/// sent is created under its `@lid` (measured by wamux-omarchy on live
+/// accounts), so that pair is tried first and the phone pair after.
+async fn open_vote(shared: &Shared, poll: &SavedPoll, vote: &PollVote) -> Option<Vec<String>> {
+    let me = shared
+        .router
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .identity(&poll.account)
+        .cloned()
+        .unwrap_or_default();
+    let voter_phone = [Some(vote.sender.jid.as_str()), vote.sender.alt.as_deref()]
+        .into_iter()
+        .flatten()
+        .find(|j| crate::jid::is_phone(j))
+        .map(crate::jid::bare);
+    let pairs = [
+        (me.lid.clone(), vote.sender.lid().map(crate::jid::bare)),
+        (me.phone.clone(), voter_phone),
+    ];
+    for (creator, voter) in pairs {
+        let (Some(creator), Some(voter)) = (creator, voter) else {
+            continue;
+        };
+        let opened = shared
+            .relay
+            .open_vote(
+                &poll.account,
+                &poll.id,
+                &creator,
+                &poll.secret,
+                &poll.options,
+                &voter,
+                &vote.enc_payload,
+                &vote.enc_iv,
+            )
+            .await;
+        match opened {
+            Ok(Some(chosen)) => return Some(chosen),
+            Ok(None) => {}
+            Err(e) => {
+                warn!("cannot open a vote on poll {}: {e}", poll.id);
+                return None;
+            }
+        }
+    }
+    None
 }
 
 /// Whether this message answers the `ask` the position waits on, per the

@@ -15,9 +15,12 @@ use wamux_proto::v1::event_service_client::EventServiceClient;
 use wamux_proto::v1::messaging_service_client::MessagingServiceClient;
 
 use crate::event::{
-    Call, CallAction, Connection, Event, EventBody, Message, MessageRef, Presence, Quoted,
-    Reaction, Receipt, ReceiptKind, Sender, ServerAck,
+    Call, CallAction, Connection, Event, EventBody, Message, MessageRef, PollVote, Presence,
+    Quoted, Reaction, Receipt, ReceiptKind, Sender, ServerAck,
 };
+
+/// How deep wrappers (`ephemeral`, `deviceSent`) are opened before giving up.
+const MAX_WRAPPERS: usize = 4;
 
 #[derive(Debug, thiserror::Error)]
 pub enum RelayError {
@@ -216,6 +219,58 @@ impl Relay {
         Ok(())
     }
 
+    /// Opens one vote with the poll's secret: the options `voter` chose (empty
+    /// when the vote took a choice back), or `None` when the vote did not open
+    /// with this creator and voter (the pair must be the one WhatsApp used).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the fields of one AggregatePollVotes request"
+    )]
+    pub async fn open_vote(
+        &self,
+        account: &str,
+        poll_id: &str,
+        creator: &str,
+        secret: &[u8],
+        options: &[String],
+        voter: &str,
+        enc_payload: &[u8],
+        enc_iv: &[u8],
+    ) -> Result<Option<Vec<String>>, RelayError> {
+        let request = pb::AggregatePollVotesRequest {
+            account: Some(account_ref(account)),
+            poll_id: poll_id.to_owned(),
+            poll_creator: Some(pb_jid(creator)),
+            message_secret: secret.to_vec(),
+            options: options.to_vec(),
+            votes: vec![pb::PollVote {
+                voter: Some(pb_jid(voter)),
+                enc_payload: enc_payload.to_vec(),
+                enc_iv: enc_iv.to_vec(),
+            }],
+        };
+        let tally = MessagingServiceClient::new(self.channel.clone())
+            .aggregate_poll_votes(request)
+            .await
+            .map_err(refused("AggregatePollVotes"))?
+            .into_inner();
+        if tally.undecryptable > 0 {
+            return Ok(None);
+        }
+        Ok(Some(
+            tally
+                .results
+                .into_iter()
+                .filter(|r| {
+                    r.voters
+                        .iter()
+                        .any(|v| crate::jid::bare(&v.value) == crate::jid::bare(voter))
+                })
+                .map(|r| r.option)
+                .collect(),
+        ))
+    }
+
     /// The other namespace of `jid`: a phone jid's `@lid`, or a `@lid`'s
     /// phone jid. `None` when wamux has not learned the pair.
     pub async fn counterpart(
@@ -324,6 +379,16 @@ fn inbound(m: pb::InboundMessage) -> EventBody {
         alt: opt_jid(m.sender_alt),
         push_name: m.push_name,
     };
+    // A vote is a message too, with no typed field of its own in wamux.
+    if let Some((poll, enc_payload, enc_iv)) = poll_vote_of(&m.raw_message) {
+        return EventBody::PollVote(PollVote {
+            key,
+            sender,
+            poll,
+            enc_payload,
+            enc_iv,
+        });
+    }
     // WhatsApp sends a reaction as a message whose only content is the emoji.
     if let Some(target) = m.reaction_target {
         return EventBody::Reaction(Reaction {
@@ -351,6 +416,38 @@ fn inbound(m: pb::InboundMessage) -> EventBody {
         is_delete: m.is_delete,
         raw: m.raw_message,
     })
+}
+
+/// The poll key and the encrypted vote, when `raw` (a serialized
+/// `wa.Message`) is a vote.
+fn poll_vote_of(raw: &[u8]) -> Option<(MessageRef, Vec<u8>, Vec<u8>)> {
+    use prost::Message as _;
+    use waproto::whatsapp as wa;
+    if raw.is_empty() {
+        return None;
+    }
+    let mut message = wa::Message::decode(raw).ok()?;
+    for _ in 0..MAX_WRAPPERS {
+        let inner = message
+            .ephemeral_message
+            .take()
+            .and_then(|w| w.message)
+            .or_else(|| message.device_sent_message.take().and_then(|w| w.message));
+        match inner {
+            Some(inner) => message = *inner,
+            None => break,
+        }
+    }
+    let update = message.poll_update_message?;
+    let key = update.poll_creation_message_key?;
+    let vote = update.vote?;
+    let poll = MessageRef {
+        chat: key.remote_jid.unwrap_or_default(),
+        id: key.id?,
+        from_me: key.from_me.unwrap_or(false),
+        participant: key.participant.filter(|p| !p.is_empty()),
+    };
+    Some((poll, vote.enc_payload?, vote.enc_iv?))
 }
 
 fn receipt(r: pb::ReceiptEvent) -> Receipt {

@@ -17,7 +17,7 @@ use tokio_stream::StreamExt;
 use tracing::{info, warn};
 
 use crate::contract::Bot;
-use crate::contract::model::MemoryMode;
+use crate::contract::model::{EventKind, MemoryMode};
 use crate::event::{Connection, Event, EventBody};
 use crate::jid;
 use crate::relay::{Relay, RelayError};
@@ -162,6 +162,19 @@ impl Runtime {
                 // subscriptions; the library keeps them across reconnects.
                 self.follow_presence(&event.account).await;
             }
+            EventBody::PollVote(vote) => {
+                let Some(bot) = self.poll_owner(&event.account, &vote.poll.id).await else {
+                    return;
+                };
+                let delivery = Delivery {
+                    bot,
+                    kind: EventKind::PollVote,
+                    triggered: true,
+                    text: None,
+                };
+                let position = position_of(&self.bots[bot].bot, &event, &delivery);
+                self.enqueue((bot, position), Job::Event(Arc::new(event), delivery));
+            }
             _ => {
                 let deliveries = self
                     .shared
@@ -200,6 +213,37 @@ impl Runtime {
             jobs,
             self.options.idle_queue,
         ));
+    }
+
+    /// The bot that sent a poll, on that account. The store keeps polls for
+    /// as long as votes can come, longer than the router remembers sends.
+    async fn poll_owner(&self, account: &str, poll: &str) -> Option<usize> {
+        let store = Arc::clone(&self.shared.store);
+        let id = poll.to_owned();
+        let saved = tokio::task::spawn_blocking(move || store.poll(&id)).await;
+        let saved = match saved {
+            Ok(Ok(Some(saved))) => saved,
+            // A poll no bot sent (someone else's, or this account's own).
+            Ok(Ok(None)) => return None,
+            Ok(Err(e)) => {
+                warn!("cannot look up poll {poll}: {e}");
+                return None;
+            }
+            Err(e) => {
+                warn!("looking up poll {poll} stopped: {e}");
+                return None;
+            }
+        };
+        let router = self
+            .shared
+            .router
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        self.bots
+            .iter()
+            .enumerate()
+            .find(|(i, b)| b.bot.name == saved.bot && router.account_of(*i) == account)
+            .map(|(i, _)| i)
     }
 
     fn accounts(&self) -> BTreeSet<String> {
@@ -314,6 +358,7 @@ fn position_of(bot: &Bot, event: &Event, delivery: &Delivery) -> String {
     let (chat, person) = match &event.body {
         EventBody::Message(m) => (m.key.chat.as_str(), m.sender.lid().unwrap_or(&m.sender.jid)),
         EventBody::Reaction(r) => (r.key.chat.as_str(), r.sender.lid().unwrap_or(&r.sender.jid)),
+        EventBody::PollVote(v) => (v.key.chat.as_str(), v.sender.lid().unwrap_or(&v.sender.jid)),
         EventBody::Receipt(r) => (r.chat.as_str(), r.sender.as_str()),
         EventBody::Presence(p) => (p.jid.as_str(), p.jid.as_str()),
         EventBody::Call(c) => (c.from.as_str(), c.from.as_str()),
@@ -324,7 +369,9 @@ fn position_of(bot: &Bot, event: &Event, delivery: &Delivery) -> String {
         MemoryMode::PerChat => jid::bare(chat),
         MemoryMode::Shared => "*".to_owned(),
     };
-    if delivery.kind == crate::contract::model::EventKind::Message
+    // A vote may answer the poll the person's flow waits on, so it shares
+    // their position; an `on "poll-vote"` run gets its own when it starts.
+    if matches!(delivery.kind, EventKind::Message | EventKind::PollVote)
         || handle::forwards(bot, delivery.kind)
     {
         base

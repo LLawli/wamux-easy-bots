@@ -26,6 +26,16 @@ CREATE TABLE records (
     data  TEXT NOT NULL,
     UNIQUE (bot, store, key)
 );
+CREATE TABLE polls (
+    id       TEXT NOT NULL PRIMARY KEY,
+    bot      TEXT NOT NULL,
+    account  TEXT NOT NULL,
+    chat     TEXT NOT NULL,
+    secret   BLOB NOT NULL,
+    options  TEXT NOT NULL,
+    multiple INTEGER NOT NULL,
+    sent_ms  INTEGER NOT NULL
+) WITHOUT ROWID;
 CREATE TABLE positions (
     bot        TEXT NOT NULL,
     position   TEXT NOT NULL,
@@ -55,6 +65,21 @@ pub struct Position {
     pub cursor: String,
     /// When it was last saved, in unix milliseconds.
     pub updated_ms: i64,
+}
+
+/// A poll a bot sent: what is needed to open its votes, which come in for as
+/// long as people keep voting.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedPoll {
+    pub id: String,
+    pub bot: String,
+    pub account: String,
+    pub chat: String,
+    /// Votes are encrypted with this; wamux keeps no copy.
+    pub secret: Vec<u8>,
+    /// In the order the poll offered them.
+    pub options: Vec<String>,
+    pub multiple: bool,
 }
 
 pub struct Store {
@@ -174,6 +199,56 @@ impl Store {
         let mut statement = conn.prepare(&sql)?;
         let rows = statement.query_map(params_from_iter(values), |r| r.get::<_, String>(0))?;
         rows.map(|data| Ok(serde_json::from_str(&data?)?)).collect()
+    }
+
+    pub fn save_poll(&self, poll: &SavedPoll, now_ms: i64) -> Result<(), StoreError> {
+        self.conn().execute(
+            "INSERT OR REPLACE INTO polls (id, bot, account, chat, secret, options, multiple, sent_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                poll.id,
+                poll.bot,
+                poll.account,
+                poll.chat,
+                poll.secret,
+                serde_json::to_string(&poll.options)?,
+                poll.multiple,
+                now_ms
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn poll(&self, id: &str) -> Result<Option<SavedPoll>, StoreError> {
+        let row = self
+            .conn()
+            .query_row(
+                "SELECT bot, account, chat, secret, options, multiple FROM polls WHERE id = ?1",
+                params![id],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, Vec<u8>>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, bool>(5)?,
+                    ))
+                },
+            )
+            .optional()?;
+        row.map(|(bot, account, chat, secret, options, multiple)| {
+            Ok(SavedPoll {
+                id: id.to_owned(),
+                bot,
+                account,
+                chat,
+                secret,
+                options: serde_json::from_str(&options)?,
+                multiple,
+            })
+        })
+        .transpose()
     }
 
     pub fn load_position(&self, bot: &str, position: &str) -> Result<Option<String>, StoreError> {

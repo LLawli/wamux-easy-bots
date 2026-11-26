@@ -213,7 +213,7 @@ entry in the event table of the code, its template variables, and a line here.
 | `send "<text>" [to="<jid>"]` | Sends without quoting, to the conversation or to `to`. |
 | `react "<emoji>"` | Reacts to the message that started the run. |
 | `ask "<text>" into="<var>" [answer=...] [timeout="<dur>"]` | Sends the question and waits for the person's answer. |
-| `poll "<question>" into="<var>" [multiple=#true] { option "<text>" ... }` | Sends a poll and waits for this person's vote. |
+| `poll "<question>" into="<var>" [multiple=#true] { option "<text>" ... }` | Sends a poll and waits for this person's vote: the option chosen, or the list of them with `multiple`. Taking a vote back keeps it waiting. |
 | `set "<var>" "<value>"` | Sets a flow variable. |
 | `save "<store>" key="<key>" { field "<name>" "<value>" ... }` | Writes a record, replacing the one under that key. |
 | `search "<store>" [<field>="<value>" ...] into="<var>"` | Finds records whose fields equal the values. |
