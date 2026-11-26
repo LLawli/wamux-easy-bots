@@ -7,3 +7,4 @@ pub mod jid;
 pub mod relay;
 pub mod router;
 pub mod script;
+pub mod store;

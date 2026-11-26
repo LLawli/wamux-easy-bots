@@ -1,0 +1,244 @@
+//! The bots' memory in one SQLite file: each bot's stores (docs/contract.md,
+//! "store") and the positions of the people in its flows.
+//!
+//! One connection behind a mutex, WAL journal, `synchronous=FULL`: every
+//! write is on disk before the bot answers. Measured on 2026-11-26 against
+//! redb (ai-memory, decisions/memoria-dos-bots-sqlite): equal durable write
+//! rates, and a search by a field of the record is ~6000x faster with an
+//! expression index, which is why stores are SQLite.
+
+use std::fmt::Write as _;
+use std::path::Path;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
+
+use crate::contract::Bot;
+use crate::flow::Record;
+
+const SCHEMA_VERSION: i32 = 1;
+
+const SCHEMA: &str = "
+CREATE TABLE records (
+    bot   TEXT NOT NULL,
+    store TEXT NOT NULL,
+    key   TEXT NOT NULL,
+    data  TEXT NOT NULL,
+    UNIQUE (bot, store, key)
+);
+CREATE TABLE positions (
+    bot        TEXT NOT NULL,
+    position   TEXT NOT NULL,
+    cursor     TEXT NOT NULL,
+    updated_ms INTEGER NOT NULL,
+    PRIMARY KEY (bot, position)
+) WITHOUT ROWID;
+";
+
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    #[error("the bots' database: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("a stored record is not valid JSON: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error(
+        "the database was written by a newer version (schema {found}, this one knows {SCHEMA_VERSION})"
+    )]
+    Newer { found: i32 },
+}
+
+/// A saved position in a flow.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Position {
+    pub position: String,
+    /// The serialized cursor.
+    pub cursor: String,
+    /// When it was last saved, in unix milliseconds.
+    pub updated_ms: i64,
+}
+
+pub struct Store {
+    conn: Mutex<Connection>,
+}
+
+impl Store {
+    pub fn open(path: &Path) -> Result<Self, StoreError> {
+        Self::setup(Connection::open(path)?)
+    }
+
+    pub fn open_in_memory() -> Result<Self, StoreError> {
+        Self::setup(Connection::open_in_memory()?)
+    }
+
+    fn setup(conn: Connection) -> Result<Self, StoreError> {
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "synchronous", "FULL")?;
+        let version: i32 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        match version {
+            0 => {
+                conn.execute_batch(SCHEMA)?;
+                conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            }
+            SCHEMA_VERSION => {}
+            found => return Err(StoreError::Newer { found }),
+        }
+        Ok(Self {
+            conn: Mutex::new(conn),
+        })
+    }
+
+    fn conn(&self) -> MutexGuard<'_, Connection> {
+        // A panic while holding the lock leaves SQLite consistent (each
+        // statement is atomic), so the connection is still usable.
+        self.conn.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Creates the indexes a bot's stores declare. Indexes of fields the
+    /// bot no longer declares are left: they cost space, not correctness.
+    pub fn prepare(&self, bot: &Bot) -> Result<(), StoreError> {
+        let conn = self.conn();
+        for store in &bot.stores {
+            for field in &store.indexes {
+                // Names are checked at load (letters, digits, `_`, `-`), so
+                // they cannot close the quotes around them.
+                let name = format!("ix:{}:{}:{}", bot.name, store.name, field);
+                conn.execute_batch(&format!(
+                    "CREATE INDEX IF NOT EXISTS \"{name}\" ON records (bot, store, {})",
+                    field_expr(field)
+                ))?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn get(&self, bot: &str, store: &str, key: &str) -> Result<Option<Record>, StoreError> {
+        let data: Option<String> = self
+            .conn()
+            .query_row(
+                "SELECT data FROM records WHERE bot = ?1 AND store = ?2 AND key = ?3",
+                params![bot, store, key],
+                |r| r.get(0),
+            )
+            .optional()?;
+        data.map(|d| serde_json::from_str(&d).map_err(StoreError::from))
+            .transpose()
+    }
+
+    /// Writes a record, replacing the one under that key. A replaced record
+    /// keeps its place in the order searches return.
+    pub fn put(
+        &self,
+        bot: &str,
+        store: &str,
+        key: &str,
+        record: &Record,
+    ) -> Result<(), StoreError> {
+        let data = serde_json::to_string(record)?;
+        self.conn().execute(
+            "INSERT INTO records (bot, store, key, data) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (bot, store, key) DO UPDATE SET data = excluded.data",
+            params![bot, store, key, data],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete(&self, bot: &str, store: &str, key: &str) -> Result<(), StoreError> {
+        self.conn().execute(
+            "DELETE FROM records WHERE bot = ?1 AND store = ?2 AND key = ?3",
+            params![bot, store, key],
+        )?;
+        Ok(())
+    }
+
+    /// Records whose fields equal every filter, in the order they were
+    /// first saved.
+    pub fn search(
+        &self,
+        bot: &str,
+        store: &str,
+        filters: &[(String, String)],
+    ) -> Result<Vec<Record>, StoreError> {
+        // The same expression as the index, so SQLite uses it.
+        let mut conditions = String::new();
+        for (i, (field, _)) in filters.iter().enumerate() {
+            // Writing to a String cannot fail.
+            let _ = write!(conditions, " AND {} = ?{}", field_expr(field), i + 3);
+        }
+        let sql = format!(
+            "SELECT data FROM records WHERE bot = ?1 AND store = ?2{conditions} ORDER BY rowid"
+        );
+        let values = [bot, store]
+            .into_iter()
+            .chain(filters.iter().map(|(_, v)| v.as_str()));
+        let conn = self.conn();
+        let mut statement = conn.prepare(&sql)?;
+        let rows = statement.query_map(params_from_iter(values), |r| r.get::<_, String>(0))?;
+        rows.map(|data| Ok(serde_json::from_str(&data?)?)).collect()
+    }
+
+    pub fn load_position(&self, bot: &str, position: &str) -> Result<Option<String>, StoreError> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT cursor FROM positions WHERE bot = ?1 AND position = ?2",
+                params![bot, position],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    pub fn save_position(
+        &self,
+        bot: &str,
+        position: &str,
+        cursor: &str,
+        now_ms: i64,
+    ) -> Result<(), StoreError> {
+        self.conn().execute(
+            "INSERT INTO positions (bot, position, cursor, updated_ms) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (bot, position) DO UPDATE SET cursor = excluded.cursor,
+                                                       updated_ms = excluded.updated_ms",
+            params![bot, position, cursor, now_ms],
+        )?;
+        Ok(())
+    }
+
+    pub fn drop_position(&self, bot: &str, position: &str) -> Result<(), StoreError> {
+        self.conn().execute(
+            "DELETE FROM positions WHERE bot = ?1 AND position = ?2",
+            params![bot, position],
+        )?;
+        Ok(())
+    }
+
+    /// A bot's positions last saved before `before_ms`.
+    pub fn positions_older_than(
+        &self,
+        bot: &str,
+        before_ms: i64,
+    ) -> Result<Vec<Position>, StoreError> {
+        let conn = self.conn();
+        let mut statement = conn.prepare(
+            "SELECT position, cursor, updated_ms FROM positions
+             WHERE bot = ?1 AND updated_ms < ?2 ORDER BY updated_ms",
+        )?;
+        let rows = statement.query_map(params![bot, before_ms], |r| {
+            Ok(Position {
+                position: r.get(0)?,
+                cursor: r.get(1)?,
+                updated_ms: r.get(2)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+}
+
+/// A record field as SQL. Quoted in the JSON path so `-` in a name is not
+/// read as an operator.
+fn field_expr(field: &str) -> String {
+    format!("json_extract(data, '$.\"{field}\"')")
+}
+
+#[cfg(test)]
+#[path = "store_tests.rs"]
+mod tests;
