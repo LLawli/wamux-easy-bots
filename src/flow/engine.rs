@@ -476,20 +476,15 @@ impl<E: Effects> Run<'_, E> {
         cur: &mut Cursor,
     ) -> Result<(), String> {
         let (program, result) = self.script(&script.argv, script.timeout, &cur.vars).await?;
-        if result.status != Some(0) {
-            return Err(exit_failure(&program, &result));
-        }
         if let Some(var) = into {
+            if result.status != Some(0) {
+                return Err(exit_failure(&program, &result));
+            }
             cur.vars
                 .insert(var.to_owned(), Value::text(result.stdout.trim()));
             return Ok(());
         }
-        let messages = match script.output {
-            Output::Text => output::text(&result.stdout),
-            Output::Json => {
-                output::json(&result.stdout).map_err(|e| format!("`{program}`: {e}"))?
-            }
-        };
+        let messages = script_messages(&program, script.timeout, &result, script.output)?;
         for message in messages {
             self.fx.send(message).await?;
         }
@@ -508,10 +503,7 @@ impl<E: Effects> Run<'_, E> {
         let program = argv.first().cloned().unwrap_or_default();
         let result = self.fx.run(ScriptCall { argv, timeout }).await?;
         if result.status.is_none() {
-            return Err(format!(
-                "`{program}` was stopped before it finished (timeout: {}s)",
-                timeout.as_secs()
-            ));
+            return Err(stopped(&program, timeout));
         }
         Ok((program, result))
     }
@@ -599,6 +591,33 @@ fn lookup(path: &Path, ctx: &Context, vars: &BTreeMap<String, Value>) -> Value {
     vars.get(path.root())
         .and_then(|v| v.get(&path.segments[1..]))
         .unwrap_or_else(|| Value::text(""))
+}
+
+/// What a finished script sends (docs/contract.md, "Output"): nothing
+/// unless it exited 0, then its stdout read as `output` says. Shared by the
+/// `run` action and by `forward`.
+pub fn script_messages(
+    program: &str,
+    timeout: Duration,
+    result: &ScriptResult,
+    output: Output,
+) -> Result<Vec<Outgoing>, String> {
+    match result.status {
+        None => return Err(stopped(program, timeout)),
+        Some(0) => {}
+        Some(_) => return Err(exit_failure(program, result)),
+    }
+    match output {
+        Output::Text => Ok(output::text(&result.stdout)),
+        Output::Json => output::json(&result.stdout).map_err(|e| format!("`{program}`: {e}")),
+    }
+}
+
+fn stopped(program: &str, timeout: Duration) -> String {
+    format!(
+        "`{program}` was stopped before it finished (timeout: {}s)",
+        timeout.as_secs()
+    )
 }
 
 fn exit_failure(program: &str, result: &ScriptResult) -> String {

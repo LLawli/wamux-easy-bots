@@ -6,11 +6,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tracing::warn;
 
 use crate::contract::Bot;
-use crate::contract::model::{AnswerMode, EventKind, Forward, Handler, Output, Unknown};
+use crate::contract::model::{AnswerMode, EventKind, Forward, Handler, Unknown};
 use crate::event::{Event, EventBody, PollVote};
-use crate::flow::engine::{entry_for_event, entry_for_message, render_plain, resume, start};
+use crate::flow::engine::{
+    entry_for_event, entry_for_message, render_plain, resume, script_messages, start,
+};
 use crate::flow::{
-    Awaiting, Context, Cursor, Effects, Entry, Outcome, Outgoing, ScriptCall, Value, output,
+    Awaiting, Context, Cursor, Effects, Entry, Outcome, Outgoing, ScriptCall, Value,
 };
 use crate::router::Delivery;
 use crate::store::{Position, SavedPoll};
@@ -273,29 +275,14 @@ async fn run_forward(bot: &Bot, forward: &Forward, ctx: &Context, live: &mut Liv
         timeout: forward.script.timeout,
     };
     let program = call.argv.first().cloned().unwrap_or_default();
+    let timeout = call.timeout;
     let result = async {
         let result = live.run(call).await?;
-        if result.status != Some(0) {
-            let why = result
-                .stderr
-                .lines()
-                .rev()
-                .find(|l| !l.trim().is_empty())
-                .unwrap_or("");
-            return Err(format!(
-                "`{program}` failed ({:?}): {}",
-                result.status,
-                why.trim()
-            ));
-        }
-        let messages = match forward.script.output {
-            Output::Text => output::text(&result.stdout),
-            Output::Json => output::json(&result.stdout)?,
-        };
+        let messages = script_messages(&program, timeout, &result, forward.script.output)?;
         for message in messages {
             live.send(message).await?;
         }
-        Ok(())
+        Ok::<(), String>(())
     }
     .await;
     if let Err(e) = result {
