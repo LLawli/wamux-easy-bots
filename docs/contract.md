@@ -31,7 +31,7 @@ KDL notes that matter here:
 
 | Child | Required | Meaning |
 |---|---|---|
-| `account "<ref>"` | yes | The wamux account the bot speaks through (its uuid or external ref). |
+| `account "<ref>"` | yes | The wamux account the bot speaks through: its name or uuid, as `wamux-easy-bots accounts` lists them. |
 | `listen { }` | yes | Which conversations reach the bot, and when. |
 | `memory <mode> { }` | no | Who owns a position in the flow. Default `per-user`. |
 | `store "<name>" { }` | no, repeatable | Data the bot keeps and searches. |
@@ -214,8 +214,13 @@ forward {
 ```
 
 Every accepted event listed in `events` (default: `"message"`) runs the script.
-The script keeps its own state; the bot only filters and delivers. `on-error`
-is `ignore` (the default) or `reply="<text>"`. See [Scripts](#scripts).
+The script keeps its own state; the bot only filters and delivers. There is
+no filter by text: a script that answers only some messages (a prefix, a
+keyword) checks for it and prints nothing for the rest. For commands with a
+script behind each, `commands` with `run` is the simpler shape. `on-error` is
+`ignore` (the default) or `reply="<text>"`, a fixed text: to tell the person
+why something failed, print the explanation and exit 0. See
+[Scripts](#scripts).
 
 ## `on`
 
@@ -269,7 +274,7 @@ entry in the event table of the code, its template variables, and a line here.
 | `save "<store>" key="<key>" { field "<name>" "<value>" ... }` | Writes a record, replacing the one under that key. |
 | `search "<store>" [<field>="<value>" ...] into="<var>"` | Finds records whose fields equal the values (`key=` matches the key), in the order they were first saved. Each record has its fields and `key`. |
 | `delete "<store>" key="<key>"` | Removes a record. |
-| `run "<program>" "<arg>" ... [into="<var>"] [output="text"] [timeout="<dur>"]` | Runs a script. With `into`, its stdout goes to a variable; without it, its output is sent. |
+| `run "<program>" "<arg>" ... [into="<var>"] [output="text"] [timeout="<dur>"]` | Runs a script. With `into`, its stdout (spaces and newlines at either end removed) goes to a variable; without it, its output is sent. |
 | `stop` | Ends the run and releases the position in the flow. |
 | `if`, `else-if`, `else`, `while`, `for` | See [Control flow](#control-flow). |
 
@@ -299,7 +304,17 @@ for each="classe" "Guerreiro" "Mago" { ... }     // a literal list
 
 `else-if` and `else` must follow an `if` or `else-if` directly. `while` stops
 after `limit` turns (default 100) and fails the run instead of looping
-forever.
+forever: the person gets no message, the bot's log says why, and the
+position is dropped. To answer them, keep the count yourself and stop first:
+
+```kdl
+ask "Qual o nome?" into="nome"
+while "{{nome}}" not-matches=#"^[A-Za-zÀ-ÿ ]{3,30}$"# limit=4 {
+    add "tentativas" 1
+    if "{{tentativas}}" gte=3 { reply "Vamos parar por aqui. Mande !cadastro de novo."; stop }
+    ask "O nome precisa ter de 3 a 30 letras. Qual o nome?" into="nome"
+}
+```
 
 ### Conditions
 
@@ -312,6 +327,13 @@ forever.
 Operators: `equals`, `not-equals`, `contains`, `not-contains`, `starts-with`,
 `ends-with`, `matches`, `not-matches` (regular expressions), and `gt`, `gte`,
 `lt`, `lte` (numbers; a value that is not a number fails the run).
+`ignore-case=#true` works with every text operator, `matches` included.
+
+Regular expressions use [Rust's syntax](https://docs.rs/regex/latest/regex/#syntax)
+(close to Perl's, without look-around) and match anywhere in the text unless
+anchored with `^` and `$`. Write them as KDL raw strings, `#"..."#`, so a
+backslash is a backslash: `matches=#"^\d+$"#`. In a normal string it has to
+be doubled: `matches="^\\d+$"`.
 
 `equals` and `not-equals` ignore spaces at either end, which phones often add.
 Numbers are read as people type them: `10`, `2.5` or `2,5`.
@@ -332,7 +354,16 @@ if all {
 ```
 
 `all`, `any` and `none` take `check` lines (the forms above) and nest. The
-same blocks work after `else-if` and `while`.
+same blocks work after `else-if` and `while`. `none` is how a script's "yes"
+becomes a "no": repeating a question while a validating script says the
+answer is not valid reads
+
+```kdl
+while none {
+    check run "./valido.sh" "{{valor}}"
+    then { ask "Valor inválido. Quanto?" into="valor" }
+}
+```
 
 ## Templates
 
@@ -433,7 +464,8 @@ With `output "json"`, stdout is one JSON object:
 
 Each action has exactly one of `text`, `poll` or `react`, and optionally
 `reply` (quote the message that started the run; default `false`), `to`
-(another conversation's jid) and `name` (for [reactions](#reactions)).
+(another conversation's jid) and `name` (for [reactions](#reactions)). A
+`react` goes on the message that started the run.
 
 `ordered` (default `true`) sends each action only after the WhatsApp server
 acknowledged the previous one, so they arrive in the order written. If one
