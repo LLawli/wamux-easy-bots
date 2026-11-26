@@ -92,7 +92,11 @@ impl Runtime {
         store: Store,
         options: Options,
     ) -> Result<Self, StartError> {
-        let accounts = relay.accounts().await?;
+        let mut accounts = relay.accounts().await?;
+        // The listing may leave an account's own jid empty; its status has it.
+        for account in accounts.iter_mut().filter(|a| a.jid.is_empty()) {
+            account.jid = relay.own_jid(&account.uuid).await.unwrap_or_default();
+        }
         let plain: Vec<Bot> = bots.iter().map(|b| b.bot.clone()).collect();
         let mut router = Router::new(&plain, &accounts).map_err(StartError::Accounts)?;
         for account in accounts.iter().filter(|a| !a.jid.is_empty()) {
@@ -102,6 +106,13 @@ impl Runtime {
             {
                 router.learn_identity(&account.uuid, &other);
             }
+            let me = router.identity(&account.uuid).cloned().unwrap_or_default();
+            info!(
+                "account {}: {} / {}",
+                account.uuid,
+                me.phone.as_deref().unwrap_or("no phone jid"),
+                me.lid.as_deref().unwrap_or("no @lid")
+            );
         }
         for loaded in &bots {
             store.prepare(&loaded.bot)?;

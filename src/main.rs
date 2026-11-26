@@ -38,12 +38,26 @@ enum Command {
         #[arg(long, env = "WAMUX_EASY_BOTS_DB")]
         db: Option<PathBuf>,
     },
+    /// Lists wamux's accounts: the name or uuid a bot's `account` takes, and
+    /// each account's own number.
+    Accounts {
+        /// The wamux socket [default: ~/.local/state/wamux/wamux.sock]
+        #[arg(long, env = "WAMUX_SOCKET")]
+        socket: Option<PathBuf>,
+    },
 }
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
         Command::Check { paths } => check(&paths),
+        Command::Accounts { socket } => match tokio::runtime::Runtime::new() {
+            Ok(rt) => rt.block_on(accounts(socket)),
+            Err(e) => {
+                eprintln!("cannot start: {e}");
+                ExitCode::FAILURE
+            }
+        },
         Command::Run { paths, socket, db } => {
             tracing_subscriber::fmt()
                 .with_env_filter(
@@ -128,6 +142,44 @@ async fn run(paths: &[PathBuf], socket: Option<PathBuf>, db: Option<PathBuf>) ->
             // Positions are saved as they change, so stopping loses nothing.
             info!("stopping");
             ExitCode::SUCCESS
+        }
+    }
+}
+
+async fn accounts(socket: Option<PathBuf>) -> ExitCode {
+    let Some(socket) = socket.or_else(|| state_dir().map(|s| s.join("wamux/wamux.sock"))) else {
+        eprintln!("cannot tell where the state directory is: set HOME or XDG_STATE_HOME");
+        return ExitCode::FAILURE;
+    };
+    let listed = async {
+        let relay = Relay::connect(&socket).await?;
+        let mut accounts = relay.accounts().await?;
+        for account in accounts.iter_mut().filter(|a| a.jid.is_empty()) {
+            account.jid = relay.own_jid(&account.uuid).await?;
+        }
+        Ok::<_, wamux_easy_bots::relay::RelayError>(accounts)
+    };
+    match listed.await {
+        Ok(accounts) => {
+            for a in accounts {
+                let name = if a.external_ref.is_empty() {
+                    "-"
+                } else {
+                    &a.external_ref
+                };
+                let number = wamux_easy_bots::jid::bare(&a.jid);
+                let state = if a.connected {
+                    "connected"
+                } else {
+                    "not connected"
+                };
+                println!("{name}\t{}\t{number}\t{state}", a.uuid);
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
         }
     }
 }

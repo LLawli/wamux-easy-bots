@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in a row arrive in order; scripts run without a shell; waiting positions
   expire.
 - `wamux-easy-bots check` checks bot files without running them.
+- `wamux-easy-bots accounts` lists wamux's accounts with their names and
+  numbers, for writing a bot's `account` and `contact` lines.
 - Votes on a bot's polls: a vote answers the `poll` the voter's flow waits on,
   or goes to `on "poll-vote"` or to a `forward` script, with the options chosen
   in `{{vote.options}}`. Polls are kept, so votes cast days later still count.

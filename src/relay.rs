@@ -116,6 +116,18 @@ impl Relay {
             .collect())
     }
 
+    /// An account's own jid as its status reports it. `ListAccounts` may leave
+    /// it empty (measured on the 2026-11 production relay), so this is asked
+    /// when it does. Empty when the account has not paired.
+    pub async fn own_jid(&self, account: &str) -> Result<String, RelayError> {
+        let status = AccountServiceClient::new(self.channel.clone())
+            .get_account_status(account_ref(account))
+            .await
+            .map_err(refused("GetAccountStatus"))?
+            .into_inner();
+        Ok(jid_of(status.jid))
+    }
+
     /// Every account's events, as they happen. Events the bots have no use
     /// for are left out.
     pub async fn events(&self) -> Result<EventStream, RelayError> {

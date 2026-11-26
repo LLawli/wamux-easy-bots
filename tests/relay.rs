@@ -289,3 +289,21 @@ async fn a_vote_that_does_not_open_is_none() {
         .unwrap();
     assert_eq!(opened, None);
 }
+
+#[tokio::test]
+async fn an_accounts_own_jid_comes_from_its_status() {
+    let fake = FakeRelay::start("own_jid");
+    fake.answer(
+        "GetAccountStatus",
+        &pb::AccountStatus {
+            uuid: "acc-1".into(),
+            jid: jid("5561999990000:7@s.whatsapp.net"),
+            ..Default::default()
+        },
+    );
+    let relay = Relay::connect(fake.socket()).await.unwrap();
+    assert_eq!(
+        relay.own_jid("acc-1").await.unwrap(),
+        "5561999990000:7@s.whatsapp.net"
+    );
+}

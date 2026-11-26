@@ -52,3 +52,11 @@ fn run_without_wamux_says_where_it_looked() {
     let said = format!("{stdout}{stderr}");
     assert!(said.contains("sem-wamux.sock"), "{said}");
 }
+
+#[test]
+fn accounts_without_wamux_says_where_it_looked() {
+    let socket = Path::new(env!("CARGO_TARGET_TMPDIR")).join("sem-wamux-accounts.sock");
+    let (ok, _, stderr) = cli(&["accounts", "--socket", socket.to_str().unwrap()]);
+    assert!(!ok);
+    assert!(stderr.contains("sem-wamux-accounts.sock"), "{stderr}");
+}
