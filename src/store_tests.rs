@@ -145,6 +145,16 @@ fn positions_save_load_and_expire() {
     let old = store.positions_older_than("rpg", 3_000).unwrap();
     assert_eq!(old.len(), 1);
     assert_eq!(old[0].position, "g@g.us/111@lid");
+    assert!(
+        !store
+            .drop_position_saved_at("rpg", "g@g.us/111@lid", 1_000)
+            .unwrap()
+    );
+    assert!(
+        store
+            .drop_position_saved_at("rpg", "g@g.us/111@lid", 2_000)
+            .unwrap()
+    );
     store.drop_position("rpg", "g@g.us/111@lid").unwrap();
     assert_eq!(store.load_position("rpg", "g@g.us/111@lid").unwrap(), None);
 }

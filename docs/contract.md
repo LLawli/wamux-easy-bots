@@ -84,6 +84,9 @@ whole bot (an `ask` may override it with `answer=`):
 answer) at the cost of taking a side remark as the answer. That trade-off is
 the bot author's.
 
+A command always starts over: a person waiting on a question who sends a
+command runs that command, and the question is dropped.
+
 Messages this process sent (from any of its bots) are never offered to a bot.
 Without that, two bots on one account answer each other forever.
 
@@ -114,7 +117,9 @@ Events with different positions run in parallel, so two people registering in
 the same group never see each other's flow.
 
 `expire-after` drops a position that has waited longer than the duration
-(`30s`, `15m`, `2h`, `1d`), sending `reply` when given.
+(`30s`, `15m`, `2h`, `1d`), sending `reply` when given. An `ask` with its own
+`timeout` expires the same way after that time instead. A position is saved
+on disk while it waits, so it survives a restart of the bots.
 
 ## `store`
 

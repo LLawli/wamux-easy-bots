@@ -1,0 +1,300 @@
+//! Bots running end to end against a fake wamux: events in, sends out.
+
+mod support;
+
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use support::fake_relay::FakeRelay;
+use wamux_easy_bots::contract::parse;
+use wamux_easy_bots::relay::Relay;
+use wamux_easy_bots::runtime::{LoadedBot, Options, Runtime};
+use wamux_easy_bots::store::Store;
+use wamux_proto::v1 as pb;
+
+const ACCOUNT: &str = "acc-1";
+const OWN_PHONE: &str = "5561999990000";
+const GROUP: &str = "120363000000000001@g.us";
+
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "proto3 message fields hold a jid as Option, so call sites stay as short as the proto"
+)]
+fn jid(value: &str) -> Option<pb::Jid> {
+    Some(pb::Jid {
+        value: value.into(),
+    })
+}
+
+struct Rig {
+    fake: FakeRelay,
+    runtime: tokio::task::JoinHandle<()>,
+    next_id: usize,
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        self.runtime.abort();
+    }
+}
+
+async fn rig(name: &str, bots: &[&str], options: Options) -> Rig {
+    let fake = FakeRelay::start(name);
+    fake.answer(
+        "ListAccounts",
+        &pb::ListAccountsResponse {
+            accounts: vec![pb::Account {
+                uuid: ACCOUNT.into(),
+                external_ref: "principal".into(),
+                state: pb::ConnectionState::Connected as i32,
+                jid: jid(&format!("{OWN_PHONE}:3@s.whatsapp.net")),
+                push_name: String::new(),
+            }],
+        },
+    );
+    fake.auto_send(ACCOUNT);
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).to_path_buf();
+    let loaded = bots
+        .iter()
+        .map(|source| LoadedBot {
+            bot: parse(source).unwrap_or_else(|e| panic!("{e:?}\n{source}")),
+            dir: dir.clone(),
+        })
+        .collect();
+    let relay = Relay::connect(fake.socket()).await.unwrap();
+    let runtime = Runtime::start(loaded, relay, Store::open_in_memory().unwrap(), options)
+        .await
+        .unwrap();
+    let runtime = tokio::spawn(runtime.run());
+    // Until the runtime subscribed, events would be held, not lost; waiting
+    // here keeps the acks of the first sends from being held too.
+    wait_until(|| {
+        !fake
+            .requests::<pb::SubscribeRequest>("SubscribeEvents")
+            .is_empty()
+    })
+    .await;
+    Rig {
+        fake,
+        runtime,
+        next_id: 0,
+    }
+}
+
+async fn wait_until(mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+impl Rig {
+    /// A message arriving; returns its id.
+    fn say(
+        &mut self,
+        chat: &str,
+        from: &str,
+        text: &str,
+        shape: impl FnOnce(&mut pb::InboundMessage),
+    ) -> String {
+        self.next_id += 1;
+        let id = format!("IN{}", self.next_id);
+        let mut message = pb::InboundMessage {
+            key: Some(pb::MessageKey {
+                chat: jid(chat),
+                id: id.clone(),
+                from_me: false,
+                participant: if chat.ends_with("@g.us") {
+                    jid(from)
+                } else {
+                    None
+                },
+            }),
+            chat: jid(chat),
+            sender: jid(from),
+            push_name: "Ana".into(),
+            text: text.into(),
+            ..Default::default()
+        };
+        shape(&mut message);
+        self.fake.publish(pb::EventEnvelope {
+            account_uuid: ACCOUNT.into(),
+            event: Some(pb::event_envelope::Event::Message(message)),
+            ..Default::default()
+        });
+        id
+    }
+
+    fn dm(&mut self, from: &str, text: &str) -> String {
+        self.say(from, from, text, |_| {})
+    }
+
+    fn sent(&self) -> Vec<pb::SendTextRequest> {
+        self.fake.requests("SendText")
+    }
+
+    /// The texts sent once there are `count` of them.
+    async fn texts(&self, count: usize) -> Vec<String> {
+        wait_until(|| self.sent().len() >= count).await;
+        self.sent().into_iter().map(|r| r.text).collect()
+    }
+
+    /// Gives the runtime time to act on what was said, for asserting that
+    /// nothing was sent.
+    async fn settle(&self) {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+}
+
+const ASK_BOT: &str = r#"
+bot "nomes" {
+    account "principal"
+    listen { dm }
+    commands {
+        unknown reply="Não conheço."
+        command "c" {
+            ask "Nome?" into="nome"
+            reply "Oi {{nome}}"
+        }
+    }
+}
+"#;
+
+#[tokio::test]
+async fn each_person_keeps_their_own_place() {
+    let mut rig = rig("rt_each_person", &[ASK_BOT], Options::default()).await;
+    rig.dm("111@lid", "!c");
+    rig.texts(1).await;
+    rig.dm("222@lid", "!c");
+    rig.texts(2).await;
+    rig.dm("222@lid", "Bia");
+    rig.texts(3).await;
+    rig.dm("111@lid", "Ana");
+    let texts = rig.texts(4).await;
+    assert_eq!(texts, ["Nome?", "Nome?", "Oi Bia", "Oi Ana"]);
+    let sent = rig.sent();
+    assert_eq!(sent[2].to, jid("222@lid"));
+    assert_eq!(sent[3].to, jid("111@lid"));
+    // A reply quotes the message it answers.
+    assert!(sent[3].quote.is_some());
+}
+
+#[tokio::test]
+async fn unknown_commands_and_plain_messages() {
+    let mut rig = rig("rt_unknown", &[ASK_BOT], Options::default()).await;
+    rig.dm("111@lid", "oi");
+    rig.dm("111@lid", "!nada");
+    assert_eq!(rig.texts(1).await, ["Não conheço."]);
+    rig.settle().await;
+    assert_eq!(
+        rig.sent().len(),
+        1,
+        "a message without the prefix is ignored"
+    );
+}
+
+#[tokio::test]
+async fn a_command_starts_over() {
+    let mut rig = rig("rt_starts_over", &[ASK_BOT], Options::default()).await;
+    rig.dm("111@lid", "!c");
+    rig.texts(1).await;
+    rig.dm("111@lid", "!C");
+    rig.texts(2).await;
+    rig.dm("111@lid", "Ana");
+    assert_eq!(rig.texts(3).await, ["Nome?", "Nome?", "Oi Ana"]);
+}
+
+#[tokio::test]
+async fn group_trigger_and_answers_by_reply() {
+    let bot = format!(
+        r#"bot "grupo" {{
+            account "principal"
+            listen {{ group "{GROUP}" trigger=mention-or-reply; answers reply }}
+            commands {{ command "c" {{ ask "Nome?" into="nome"; reply "Oi {{{{nome}}}}" }} }}
+        }}"#
+    );
+    let mut rig = rig("rt_group", &[&bot], Options::default()).await;
+    rig.say(GROUP, "111@lid", "!c", |_| {});
+    rig.settle().await;
+    assert!(rig.sent().is_empty(), "not mentioned: ignored");
+
+    rig.say(GROUP, "111@lid", &format!("@{OWN_PHONE} !c"), |m| {
+        m.mentions = vec![pb::Mention {
+            jid: jid(&format!("{OWN_PHONE}@s.whatsapp.net")),
+        }];
+    });
+    assert_eq!(rig.texts(1).await, ["Nome?"]);
+
+    // Not a reply to the question: someone talking in the group.
+    rig.say(GROUP, "111@lid", "conversa paralela", |_| {});
+    rig.settle().await;
+    assert_eq!(rig.sent().len(), 1);
+
+    rig.say(GROUP, "111@lid", "Ana", |m| {
+        m.quote = Some(pb::QuoteContext {
+            quoted: Some(pb::MessageKey {
+                chat: jid(GROUP),
+                id: "OUT1".into(),
+                from_me: true,
+                participant: None,
+            }),
+            participant: jid(&format!("{OWN_PHONE}@s.whatsapp.net")),
+        });
+    });
+    assert_eq!(rig.texts(2).await, ["Nome?", "Oi Ana"]);
+}
+
+#[tokio::test]
+async fn forward_hands_the_message_to_a_script() {
+    let bot = r#"
+        bot "eco" {
+            account "principal"
+            listen { dm }
+            forward {
+                run "sh" "-c" "printf 'eco:%s:%s' \"$1\" \"$WAMUX_SENDER_LID\"" "sh" "{{message.text}}"
+                on-error reply="falhou"
+            }
+        }
+    "#;
+    let mut rig = rig("rt_forward", &[bot], Options::default()).await;
+    rig.dm("111@lid", "oi; rm -rf ~");
+    assert_eq!(rig.texts(1).await, ["eco:oi; rm -rf ~:111@lid"]);
+}
+
+#[tokio::test]
+async fn a_failing_forward_sends_its_on_error_reply() {
+    let bot = r#"
+        bot "quebra" {
+            account "principal"
+            listen { dm }
+            forward { run "sh" "-c" "exit 4"; on-error reply="falhou" }
+        }
+    "#;
+    let mut rig = rig("rt_forward_error", &[bot], Options::default()).await;
+    rig.dm("111@lid", "oi");
+    assert_eq!(rig.texts(1).await, ["falhou"]);
+}
+
+#[tokio::test]
+async fn a_waiting_position_expires() {
+    let bot = r#"
+        bot "expira" {
+            account "principal"
+            listen { dm }
+            memory per-user { expire-after "1s" reply="Tempo esgotado." }
+            commands { command "c" { ask "Nome?" into="nome"; reply "Oi {{nome}}" } }
+        }
+    "#;
+    let options = Options {
+        sweep_every: Duration::from_millis(50),
+        ..Options::default()
+    };
+    let mut rig = rig("rt_expiry", &[bot], options).await;
+    rig.dm("111@lid", "!c");
+    assert_eq!(rig.texts(2).await, ["Nome?", "Tempo esgotado."]);
+    // The position is gone: an answer now starts nothing.
+    rig.dm("111@lid", "Ana");
+    rig.settle().await;
+    assert_eq!(rig.sent().len(), 2);
+}

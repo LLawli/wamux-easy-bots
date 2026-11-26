@@ -29,6 +29,52 @@ struct State {
     subscribers: Vec<UnboundedSender<EventItem>>,
     /// Published while nobody was subscribed, for the next subscription.
     held: VecDeque<pb::EventEnvelope>,
+    /// With [`FakeRelay::auto_send`]: the account whose sends get ids and
+    /// server acks on their own.
+    auto_send: Option<String>,
+    sent: usize,
+}
+
+/// The sends [`FakeRelay::auto_send`] answers.
+const SENDS: [&str; 3] = ["SendText", "SendReaction", "SendPoll"];
+
+impl State {
+    /// A send's answer with the next id (`OUT1`, `OUT2`, ...), and the
+    /// server's ack of it on the event stream, as WhatsApp would.
+    fn auto_reply(&mut self, rpc: &str, account: &str) -> Vec<u8> {
+        self.sent += 1;
+        let key = pb::MessageKey {
+            id: format!("OUT{}", self.sent),
+            from_me: true,
+            ..Default::default()
+        };
+        let ack = pb::EventEnvelope {
+            account_uuid: account.to_owned(),
+            event: Some(pb::event_envelope::Event::ServerAck(pb::ServerAckEvent {
+                id: key.id.clone(),
+                class: "message".into(),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        for subscriber in &self.subscribers {
+            let _ = subscriber.send(Ok(ack.clone()));
+        }
+        if rpc == "SendPoll" {
+            pb::SendPollResult {
+                key: Some(key),
+                message_secret: vec![1; 32],
+                recipient_fanout: None,
+            }
+            .encode_to_vec()
+        } else {
+            pb::SendResult {
+                key: Some(key),
+                ..Default::default()
+            }
+            .encode_to_vec()
+        }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -49,6 +95,15 @@ impl Handler {
     ) -> Result<Response<Resp>, Status> {
         let mut state = self.lock();
         state.log.push((rpc.to_owned(), request));
+        if !state.replies.contains_key(rpc)
+            && SENDS.contains(&rpc)
+            && let Some(account) = state.auto_send.clone()
+        {
+            let reply = state.auto_reply(rpc, &account);
+            return Resp::decode(reply.as_slice())
+                .map(Response::new)
+                .map_err(|e| Status::internal(format!("{rpc}: auto reply: {e}")));
+        }
         match state.replies.get(rpc) {
             None => Ok(Response::new(Resp::default())),
             Some(bytes) => Resp::decode(bytes.as_slice())
@@ -232,6 +287,11 @@ impl FakeRelay {
             .lock()
             .replies
             .insert(rpc.to_owned(), reply.encode_to_vec());
+    }
+
+    /// Answers every send on `account` with a new id and acks it.
+    pub fn auto_send(&self, account: &str) {
+        self.handler.lock().auto_send = Some(account.to_owned());
     }
 
     /// Sends an event to every subscriber, or holds it for the next one.

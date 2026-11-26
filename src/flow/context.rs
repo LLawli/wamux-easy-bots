@@ -93,6 +93,16 @@ impl Context {
         ctx
     }
 
+    /// A context with no event, only the conversation: for what the bot
+    /// says on its own, such as a position expiring.
+    pub fn for_chat(bot: &str, account: &str, chat: &str) -> Self {
+        let mut ctx = Self::default();
+        ctx.set("bot.name", Value::text(bot));
+        ctx.set("bot.account", Value::text(account));
+        ctx.conversation(chat);
+        ctx
+    }
+
     /// The options a person chose in a poll (`vote.options`).
     #[must_use]
     pub fn with_vote(mut self, options: &[String]) -> Self {

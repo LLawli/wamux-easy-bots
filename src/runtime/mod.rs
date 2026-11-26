@@ -1,0 +1,357 @@
+//! Runs every bot against wamux: reads the events, routes them, and gives
+//! each position (one person in one bot, or one chat, per `memory`) its own
+//! queue, so a person's messages are handled in order while different
+//! people are handled in parallel.
+
+mod acks;
+mod handle;
+mod live;
+
+use std::collections::{BTreeSet, HashMap};
+use std::path::PathBuf;
+use std::sync::{Arc, PoisonError};
+use std::time::Duration;
+
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio_stream::StreamExt;
+use tracing::{info, warn};
+
+use crate::contract::Bot;
+use crate::contract::model::MemoryMode;
+use crate::event::{Connection, Event, EventBody};
+use crate::jid;
+use crate::relay::{Relay, RelayError};
+use crate::router::{Delivery, Router, UnknownAccount};
+use crate::store::{Store, StoreError};
+
+pub use acks::{ACK_TIMEOUT, Acks};
+pub use live::{Live, Shared};
+
+/// A bot and the directory of its file (where its scripts run).
+#[derive(Debug, Clone)]
+pub struct LoadedBot {
+    pub bot: Bot,
+    pub dir: PathBuf,
+}
+
+#[derive(Debug, Clone)]
+pub struct Options {
+    /// How often waiting positions are checked for expiry.
+    pub sweep_every: Duration,
+    /// How long to wait before subscribing again after the stream drops.
+    pub reconnect_after: Duration,
+    /// How long a position's queue stays open with nothing to do.
+    pub idle_queue: Duration,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            sweep_every: Duration::from_secs(30),
+            reconnect_after: Duration::from_secs(2),
+            idle_queue: Duration::from_mins(1),
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum StartError {
+    #[error(transparent)]
+    Relay(#[from] RelayError),
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error("{}", .0.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n"))]
+    Accounts(Vec<UnknownAccount>),
+}
+
+/// Work for one position's queue.
+enum Job {
+    Event(Arc<Event>, Delivery),
+    /// Drop the position if it was last saved at `updated_ms` (it may have
+    /// moved on since the sweep looked).
+    Expire {
+        updated_ms: i64,
+    },
+}
+
+type QueueKey = (usize, String);
+
+pub struct Runtime {
+    bots: Arc<Vec<LoadedBot>>,
+    shared: Arc<Shared>,
+    options: Options,
+    queues: HashMap<QueueKey, UnboundedSender<Job>>,
+}
+
+impl Runtime {
+    /// Matches the bots with wamux's accounts, learns the accounts'
+    /// identities and prepares the stores.
+    pub async fn start(
+        bots: Vec<LoadedBot>,
+        relay: Relay,
+        store: Store,
+        options: Options,
+    ) -> Result<Self, StartError> {
+        let accounts = relay.accounts().await?;
+        let plain: Vec<Bot> = bots.iter().map(|b| b.bot.clone()).collect();
+        let mut router = Router::new(&plain, &accounts).map_err(StartError::Accounts)?;
+        for account in accounts.iter().filter(|a| !a.jid.is_empty()) {
+            if let Ok(Some(other)) = relay
+                .counterpart(&account.uuid, &jid::bare(&account.jid))
+                .await
+            {
+                router.learn_identity(&account.uuid, &other);
+            }
+        }
+        for loaded in &bots {
+            store.prepare(&loaded.bot)?;
+        }
+        let runtime = Self {
+            bots: Arc::new(bots),
+            shared: Arc::new(Shared {
+                relay,
+                store: Arc::new(store),
+                acks: Acks::default(),
+                router: std::sync::Mutex::new(router),
+            }),
+            options,
+            queues: HashMap::new(),
+        };
+        for account in runtime.accounts() {
+            runtime.follow_presence(&account).await;
+        }
+        Ok(runtime)
+    }
+
+    /// Reads wamux's events until the process stops, subscribing again
+    /// whenever the stream drops.
+    pub async fn run(mut self) {
+        let (sweeps, mut swept) = unbounded_channel();
+        tokio::spawn(sweep(
+            Arc::clone(&self.bots),
+            Arc::clone(&self.shared),
+            self.options.sweep_every,
+            sweeps,
+        ));
+        loop {
+            match self.shared.relay.events().await {
+                Ok(mut events) => {
+                    info!("listening to wamux");
+                    loop {
+                        tokio::select! {
+                            item = events.next() => match item {
+                                Some(Ok(event)) => self.on_event(event).await,
+                                Some(Err(e)) => { warn!("the event stream failed: {e}"); break; }
+                                None => { warn!("wamux closed the event stream"); break; }
+                            },
+                            Some((key, job)) = swept.recv() => self.enqueue(key, job),
+                        }
+                    }
+                }
+                Err(e) => warn!("cannot subscribe to wamux's events: {e}"),
+            }
+            tokio::time::sleep(self.options.reconnect_after).await;
+        }
+    }
+
+    async fn on_event(&mut self, event: Event) {
+        match &event.body {
+            EventBody::ServerAck(ack) => self.shared.acks.arrived(ack),
+            EventBody::Connection(Connection::Connected) => {
+                // wamux may have restarted, forgetting its presence
+                // subscriptions; the library keeps them across reconnects.
+                self.follow_presence(&event.account).await;
+            }
+            _ => {
+                let deliveries = self
+                    .shared
+                    .router
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .route(&event);
+                let event = Arc::new(event);
+                for delivery in deliveries {
+                    let position = position_of(&self.bots[delivery.bot].bot, &event, &delivery);
+                    let key = (delivery.bot, position);
+                    self.enqueue(key, Job::Event(Arc::clone(&event), delivery));
+                }
+            }
+        }
+    }
+
+    /// Hands a job to its position's queue, opening one when there is none
+    /// (or the last one closed for being idle).
+    fn enqueue(&mut self, key: QueueKey, job: Job) {
+        let job = match self.queues.get(&key) {
+            Some(queue) => match queue.send(job) {
+                Ok(()) => return,
+                Err(returned) => returned.0,
+            },
+            None => job,
+        };
+        let (queue, jobs) = unbounded_channel();
+        // The receiver is alive: it is moved into the worker below.
+        let _ = queue.send(job);
+        self.queues.insert(key.clone(), queue);
+        tokio::spawn(worker(
+            Arc::clone(&self.bots),
+            Arc::clone(&self.shared),
+            key,
+            jobs,
+            self.options.idle_queue,
+        ));
+    }
+
+    fn accounts(&self) -> BTreeSet<String> {
+        let router = self
+            .shared
+            .router
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        (0..self.bots.len())
+            .map(|i| router.account_of(i).to_owned())
+            .collect()
+    }
+
+    /// Subscribes to every contact the bots on `account` follow, once each.
+    async fn follow_presence(&self, account: &str) {
+        let contacts: BTreeSet<String> = {
+            let router = self
+                .shared
+                .router
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            self.bots
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| router.account_of(*i) == account)
+                .flat_map(|(_, b)| b.bot.presence.iter().map(|c| contact_jid(c)))
+                .collect()
+        };
+        for contact in contacts {
+            if let Err(e) = self
+                .shared
+                .relay
+                .subscribe_presence(account, &contact)
+                .await
+            {
+                warn!("cannot follow the presence of {contact}: {e}");
+            }
+        }
+    }
+}
+
+/// Runs one position's jobs in order. Closes after `idle` with nothing to
+/// do, finishing whatever arrived in the meantime, so no job is lost.
+async fn worker(
+    bots: Arc<Vec<LoadedBot>>,
+    shared: Arc<Shared>,
+    (bot, position): QueueKey,
+    mut jobs: UnboundedReceiver<Job>,
+    idle: Duration,
+) {
+    let loaded = &bots[bot];
+    loop {
+        match tokio::time::timeout(idle, jobs.recv()).await {
+            Ok(Some(job)) => handle::job(loaded, bot, &position, job, &shared).await,
+            Ok(None) => return,
+            Err(_) => {
+                jobs.close();
+                while let Ok(job) = jobs.try_recv() {
+                    handle::job(loaded, bot, &position, job, &shared).await;
+                }
+                return;
+            }
+        }
+    }
+}
+
+/// Finds positions past their time and sends them to their queues.
+async fn sweep(
+    bots: Arc<Vec<LoadedBot>>,
+    shared: Arc<Shared>,
+    every: Duration,
+    jobs: UnboundedSender<(QueueKey, Job)>,
+) {
+    let mut ticks = tokio::time::interval(every);
+    loop {
+        ticks.tick().await;
+        let now = handle::now_ms();
+        for (i, loaded) in bots.iter().enumerate() {
+            let store = Arc::clone(&shared.store);
+            let name = loaded.bot.name.clone();
+            let positions =
+                tokio::task::spawn_blocking(move || store.positions_older_than(&name, now)).await;
+            let positions = match positions {
+                Ok(Ok(positions)) => positions,
+                Ok(Err(e)) => {
+                    warn!("bot `{}`: cannot read its positions: {e}", loaded.bot.name);
+                    continue;
+                }
+                Err(e) => {
+                    warn!("bot `{}`: the position sweep stopped: {e}", loaded.bot.name);
+                    continue;
+                }
+            };
+            for saved in positions {
+                if handle::expired(&loaded.bot, &saved, now) {
+                    let job = Job::Expire {
+                        updated_ms: saved.updated_ms,
+                    };
+                    if jobs.send(((i, saved.position), job)).is_err() {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Whose turn a delivery is: one person in one chat, the chat, or everyone,
+/// per the bot's `memory`. `on` handlers keep their own positions, apart
+/// from the flow a person may be in the middle of.
+fn position_of(bot: &Bot, event: &Event, delivery: &Delivery) -> String {
+    let (chat, person) = match &event.body {
+        EventBody::Message(m) => (m.key.chat.as_str(), m.sender.lid().unwrap_or(&m.sender.jid)),
+        EventBody::Reaction(r) => (r.key.chat.as_str(), r.sender.lid().unwrap_or(&r.sender.jid)),
+        EventBody::Receipt(r) => (r.chat.as_str(), r.sender.as_str()),
+        EventBody::Presence(p) => (p.jid.as_str(), p.jid.as_str()),
+        EventBody::Call(c) => (c.from.as_str(), c.from.as_str()),
+        EventBody::ServerAck(_) | EventBody::Connection(_) => ("", ""),
+    };
+    let base = match bot.memory.mode {
+        MemoryMode::PerUser => format!("{}/{}", jid::bare(chat), jid::bare(person)),
+        MemoryMode::PerChat => jid::bare(chat),
+        MemoryMode::Shared => "*".to_owned(),
+    };
+    if delivery.kind == crate::contract::model::EventKind::Message
+        || handle::forwards(bot, delivery.kind)
+    {
+        base
+    } else {
+        format!("on:{}:{base}", delivery.kind.name())
+    }
+}
+
+/// A contact as a bot file writes it, as a jid.
+fn contact_jid(contact: &str) -> String {
+    if contact.contains('@') {
+        return jid::bare(contact);
+    }
+    let digits: String = contact.chars().filter(char::is_ascii_digit).collect();
+    format!("{digits}@s.whatsapp.net")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::contact_jid;
+
+    #[test]
+    fn contacts_become_jids() {
+        assert_eq!(
+            contact_jid("+55 61 99999-0000"),
+            "5561999990000@s.whatsapp.net"
+        );
+        assert_eq!(contact_jid("123:4@lid"), "123@lid");
+    }
+}

@@ -17,6 +17,7 @@ regex = "1.12"
 # adapt a Unix stream into the connector tonic takes.
 hyper-util = { version = "0.1", features = ["tokio"] }
 thiserror = "2"
+tracing = "0.1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "process", "io-util"] }
 tokio-stream = "0.1"
 # A position in a flow is saved between messages (src/flow), and scripts
@@ -38,6 +39,8 @@ wamux-proto = { git = "https://github.com/LLawli/wamux", tag = "v0.2.4" }
 prost = "0.14"
 # UnixListenerStream, which the fake relay serves gRPC on.
 tokio-stream = { version = "0.1", features = ["net"] }
+# A paused clock, so timeouts (acks, expiry) are tested without waiting.
+tokio = { version = "1", features = ["test-util"] }
 
 [lints.rust]
 unsafe_code = "forbid"

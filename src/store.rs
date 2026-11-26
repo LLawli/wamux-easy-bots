@@ -211,6 +211,22 @@ impl Store {
         Ok(())
     }
 
+    /// Forgets a position only if it was last saved at `updated_ms`, so one
+    /// that moved on since it was looked at is kept. Returns whether it was
+    /// forgotten.
+    pub fn drop_position_saved_at(
+        &self,
+        bot: &str,
+        position: &str,
+        updated_ms: i64,
+    ) -> Result<bool, StoreError> {
+        let dropped = self.conn().execute(
+            "DELETE FROM positions WHERE bot = ?1 AND position = ?2 AND updated_ms = ?3",
+            params![bot, position, updated_ms],
+        )?;
+        Ok(dropped > 0)
+    }
+
     /// A bot's positions last saved before `before_ms`.
     pub fn positions_older_than(
         &self,
