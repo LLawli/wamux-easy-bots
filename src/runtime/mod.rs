@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio_stream::StreamExt;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use crate::contract::Bot;
 use crate::contract::model::{EventKind, MemoryMode};
@@ -235,7 +235,10 @@ impl Runtime {
         let saved = match saved {
             Ok(Ok(Some(saved))) => saved,
             // A poll no bot sent (someone else's, or this account's own).
-            Ok(Ok(None)) => return None,
+            Ok(Ok(None)) => {
+                debug!("a vote on poll {poll}, which no bot sent");
+                return None;
+            }
             Ok(Err(e)) => {
                 warn!("cannot look up poll {poll}: {e}");
                 return None;

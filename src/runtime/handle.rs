@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use tracing::warn;
+use tracing::{debug, warn};
 
 use crate::contract::Bot;
 use crate::contract::model::{AnswerMode, EventKind, Forward, Handler, Unknown};
@@ -62,6 +62,12 @@ async fn on_event(
     shared: &Shared,
 ) {
     let spec = &loaded.bot;
+    debug!(
+        "bot `{}`: {} at {position} (triggered: {})",
+        spec.name,
+        delivery.kind.name(),
+        delivery.triggered
+    );
     if delivery.kind == EventKind::PollVote {
         on_vote(loaded, bot, position, event, shared).await;
         return;
@@ -157,6 +163,10 @@ async fn on_vote(loaded: &LoadedBot, bot: usize, position: &str, event: &Event, 
         );
         return;
     };
+    debug!(
+        "bot `{}`: vote on poll {} from {}: {chosen:?}",
+        spec.name, poll.id, vote.sender.jid
+    );
     // Taking a vote back leaves nothing chosen; the flow keeps waiting.
     if chosen.is_empty() {
         return;
@@ -187,6 +197,10 @@ async fn on_vote(loaded: &LoadedBot, bot: usize, position: &str, event: &Event, 
         } else {
             Value::text(&chosen[0])
         };
+        debug!(
+            "bot `{}`: the vote answers the flow at {position}",
+            spec.name
+        );
         let outcome = resume(spec, &mut cursor, answer, &ctx, &mut live).await;
         save(&live, position, &cursor, outcome).await;
         return;
