@@ -9,10 +9,34 @@ can hand off to a script in any language whose output becomes the reply.
 It is for people who already run wamux and want bots on it, including people
 without much technical background.
 
-> Work in progress: nothing to install yet. Requires wamux 0.2.2 or later.
+> Early version: votes on a bot's polls are not read yet, so a `poll` in a
+> flow waits forever (until the position expires).
 
-A bot looks like [examples/cadastro-rpg/bot.kdl](examples/cadastro-rpg/bot.kdl);
+## Install
+
+It needs [wamux](https://github.com/LLawli/wamux) 0.2.2 or later, running on
+the same machine, and Rust (the version in `rust-toolchain.toml`):
+
+```sh
+cargo install --locked --git https://github.com/LLawli/wamux-easy-bots
+```
+
+## Use
+
+Write one `.kdl` file per bot. A bot looks like
+[examples/cadastro-rpg/bot.kdl](examples/cadastro-rpg/bot.kdl), and
 [docs/contract.md](docs/contract.md) describes everything a bot file can say.
+
+```sh
+wamux-easy-bots check ~/bots   # every problem, with its line and column
+wamux-easy-bots run ~/bots     # runs every bot until stopped
+```
+
+A directory is searched for `.kdl` files, and a bot's scripts run in the
+directory of its file. `run` finds wamux at `~/.local/state/wamux/wamux.sock`
+(`--socket` or `WAMUX_SOCKET` to change it) and keeps the bots' memory in
+`~/.local/state/wamux-easy-bots/bots.sqlite` (`--db` or `WAMUX_EASY_BOTS_DB`).
+`RUST_LOG=debug` shows more of what it does.
 
 ## Development
 

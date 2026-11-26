@@ -15,3 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with its line and column, and suggests the closest name for a typo.
 - Two example bots in `examples/`: a registration flow written in the file,
   and the same flow inside a script.
+- `wamux-easy-bots run` runs every bot against wamux: each person keeps their
+  own place in a flow, saved on disk so it survives a restart; messages sent
+  in a row arrive in order; scripts run without a shell; waiting positions
+  expire.
+- `wamux-easy-bots check` checks bot files without running them.

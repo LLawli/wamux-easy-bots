@@ -1,0 +1,54 @@
+//! The command line, as a person uses it.
+
+use std::path::Path;
+use std::process::Command;
+
+fn cli(args: &[&str]) -> (bool, String, String) {
+    let output = Command::new(env!("CARGO_BIN_EXE_wamux-easy-bots"))
+        .args(args)
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output()
+        .unwrap();
+    (
+        output.status.success(),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn check_accepts_the_examples() {
+    let (ok, stdout, _) = cli(&["check", "examples"]);
+    assert!(ok);
+    assert!(stdout.contains("ok: cadastro-rpg"), "{stdout}");
+    assert!(stdout.contains("ok: cadastro-script"), "{stdout}");
+}
+
+#[test]
+fn check_points_at_each_problem() {
+    let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join("quebrado.kdl");
+    std::fs::write(&file, "bot \"b\" {\n    account \"a\"\n    listen { dm }\n    commands { command \"c\" { repy \"x\" } }\n}\n").unwrap();
+    let (ok, _, stderr) = cli(&["check", file.to_str().unwrap()]);
+    assert!(!ok);
+    assert!(
+        stderr.contains("quebrado.kdl:4:30: `repy` does not belong here (did you mean `reply`?)"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn run_without_wamux_says_where_it_looked() {
+    let socket = Path::new(env!("CARGO_TARGET_TMPDIR")).join("sem-wamux.sock");
+    let db = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cli-run.sqlite");
+    let (ok, stdout, stderr) = cli(&[
+        "run",
+        "examples",
+        "--socket",
+        socket.to_str().unwrap(),
+        "--db",
+        db.to_str().unwrap(),
+    ]);
+    assert!(!ok);
+    let said = format!("{stdout}{stderr}");
+    assert!(said.contains("sem-wamux.sock"), "{said}");
+}
