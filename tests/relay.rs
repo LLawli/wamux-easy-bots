@@ -1,0 +1,186 @@
+//! The relay client against a fake wamux on a real Unix socket.
+
+mod support;
+
+use support::fake_relay::FakeRelay;
+use tokio_stream::StreamExt;
+use wamux_easy_bots::event::{EventBody, MessageRef};
+use wamux_easy_bots::relay::{Relay, RelayError};
+use wamux_proto::v1 as pb;
+
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "proto3 message fields hold a jid as Option, so call sites stay as short as the proto"
+)]
+fn jid(value: &str) -> Option<pb::Jid> {
+    Some(pb::Jid {
+        value: value.into(),
+    })
+}
+
+fn sent(chat: &str, id: &str) -> pb::SendResult {
+    pb::SendResult {
+        key: Some(pb::MessageKey {
+            chat: jid(chat),
+            id: id.into(),
+            from_me: true,
+            participant: None,
+        }),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn lists_accounts() {
+    let fake = FakeRelay::start("lists_accounts");
+    fake.answer(
+        "ListAccounts",
+        &pb::ListAccountsResponse {
+            accounts: vec![pb::Account {
+                uuid: "acc-1".into(),
+                external_ref: "principal".into(),
+                state: pb::ConnectionState::Connected as i32,
+                jid: jid("5561999990000@s.whatsapp.net"),
+                push_name: String::new(),
+            }],
+        },
+    );
+    let relay = Relay::connect(fake.socket()).await.unwrap();
+    let accounts = relay.accounts().await.unwrap();
+    assert_eq!(accounts.len(), 1);
+    assert_eq!(accounts[0].external_ref, "principal");
+    assert_eq!(accounts[0].jid, "5561999990000@s.whatsapp.net");
+    assert!(accounts[0].connected);
+}
+
+#[tokio::test]
+async fn streams_the_events_the_bots_use() {
+    let fake = FakeRelay::start("streams_events");
+    let relay = Relay::connect(fake.socket()).await.unwrap();
+    let mut events = relay.events().await.unwrap();
+
+    // Something the bots ignore, then a message: only the message comes out.
+    fake.publish(pb::EventEnvelope {
+        account_uuid: "acc-1".into(),
+        event: Some(pb::event_envelope::Event::PushName(
+            pb::PushNameUpdate::default(),
+        )),
+        ..Default::default()
+    });
+    fake.publish(pb::EventEnvelope {
+        account_uuid: "acc-1".into(),
+        event: Some(pb::event_envelope::Event::Message(pb::InboundMessage {
+            key: Some(pb::MessageKey {
+                chat: jid("g@g.us"),
+                id: "M1".into(),
+                ..Default::default()
+            }),
+            text: "!cadastro".into(),
+            ..Default::default()
+        })),
+        ..Default::default()
+    });
+
+    let event = events.next().await.unwrap().unwrap();
+    assert_eq!(event.account, "acc-1");
+    let EventBody::Message(message) = event.body else {
+        panic!("expected a message, got {:?}", event.body)
+    };
+    assert_eq!(message.text, "!cadastro");
+
+    let subscribed: Vec<pb::SubscribeRequest> = fake.requests("SubscribeEvents");
+    assert!(matches!(
+        subscribed[0].selector,
+        Some(pb::subscribe_request::Selector::AllAccounts(_))
+    ));
+}
+
+#[tokio::test]
+async fn sends_a_quoting_text_and_returns_its_key() {
+    let fake = FakeRelay::start("sends_text");
+    fake.answer("SendText", &sent("g@g.us", "OUT1"));
+    let relay = Relay::connect(fake.socket()).await.unwrap();
+    let quote = MessageRef {
+        chat: "g@g.us".into(),
+        id: "M1".into(),
+        from_me: false,
+        participant: Some("111@lid".into()),
+    };
+
+    let key = relay
+        .send_text("acc-1", "g@g.us", "Oi", Some(&quote))
+        .await
+        .unwrap();
+    assert_eq!(key.id, "OUT1");
+
+    let [request]: [pb::SendTextRequest; 1] = fake.requests("SendText").try_into().unwrap();
+    assert_eq!(request.text, "Oi");
+    assert_eq!(request.to, jid("g@g.us"));
+    let quoted = request.quote.unwrap().quoted.unwrap();
+    assert_eq!(
+        (quoted.id.as_str(), quoted.participant),
+        ("M1", jid("111@lid"))
+    );
+}
+
+#[tokio::test]
+async fn sends_a_poll_and_keeps_its_secret() {
+    let fake = FakeRelay::start("sends_poll");
+    fake.answer(
+        "SendPoll",
+        &pb::SendPollResult {
+            key: sent("g@g.us", "P1").key,
+            message_secret: vec![7; 32],
+            recipient_fanout: None,
+        },
+    );
+    let relay = Relay::connect(fake.socket()).await.unwrap();
+    let options = ["Mago".to_owned(), "Ladino".to_owned()];
+    let poll = relay
+        .send_poll("acc-1", "g@g.us", "Classe?", &options, 1)
+        .await
+        .unwrap();
+    assert_eq!(poll.key.id, "P1");
+    assert_eq!(poll.secret, vec![7; 32]);
+    let [request]: [pb::SendPollRequest; 1] = fake.requests("SendPoll").try_into().unwrap();
+    assert_eq!((request.options.len(), request.selectable_count), (2, 1));
+}
+
+#[tokio::test]
+async fn a_send_without_a_key_is_an_error() {
+    let fake = FakeRelay::start("send_without_key");
+    let relay = Relay::connect(fake.socket()).await.unwrap();
+    let err = relay
+        .send_text("acc-1", "x@lid", "oi", None)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            RelayError::Incomplete {
+                rpc: "SendText",
+                ..
+            }
+        ),
+        "{err}"
+    );
+}
+
+#[tokio::test]
+async fn subscribes_to_presence() {
+    let fake = FakeRelay::start("presence");
+    let relay = Relay::connect(fake.socket()).await.unwrap();
+    relay.subscribe_presence("acc-1", "x@lid").await.unwrap();
+    let [request]: [pb::SubscribePresenceRequest; 1] =
+        fake.requests("SubscribePresence").try_into().unwrap();
+    assert_eq!(request.jid, jid("x@lid"));
+}
+
+#[tokio::test]
+async fn an_absent_socket_says_where_it_looked() {
+    let missing = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("nobody-here.sock");
+    let Err(err) = Relay::connect(&missing).await else {
+        panic!("connected to nothing")
+    };
+    assert!(err.to_string().contains("nobody-here.sock"), "{err}");
+}

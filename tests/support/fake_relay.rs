@@ -1,0 +1,267 @@
+//! A wamux stand-in on a Unix socket: it records every request, answers each
+//! unary RPC with what the test scripted (or the type's default), and
+//! publishes the events the test hands it.
+
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use prost::Message;
+use tokio::net::UnixListener;
+use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
+use tokio::task::JoinHandle;
+use tokio_stream::Stream;
+use tokio_stream::wrappers::{UnboundedReceiverStream, UnixListenerStream};
+use tonic::transport::Server;
+use tonic::{Request, Response, Status, Streaming, async_trait};
+use wamux_proto::v1 as pb;
+
+type EventItem = Result<pb::EventEnvelope, Status>;
+type FrameStream<T> = Pin<Box<dyn Stream<Item = Result<T, Status>> + Send>>;
+
+#[derive(Default)]
+struct State {
+    /// Encoded replies, by RPC name.
+    replies: HashMap<String, Vec<u8>>,
+    /// Every request received, by RPC name, encoded.
+    log: Vec<(String, Vec<u8>)>,
+    subscribers: Vec<UnboundedSender<EventItem>>,
+    /// Published while nobody was subscribed, for the next subscription.
+    held: VecDeque<pb::EventEnvelope>,
+}
+
+#[derive(Clone, Default)]
+struct Handler {
+    state: Arc<Mutex<State>>,
+}
+
+impl Handler {
+    fn lock(&self) -> MutexGuard<'_, State> {
+        // A panicking test must not turn the next lock into a second panic.
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn unary<Resp: Message + Default>(
+        &self,
+        rpc: &str,
+        request: Vec<u8>,
+    ) -> Result<Response<Resp>, Status> {
+        let mut state = self.lock();
+        state.log.push((rpc.to_owned(), request));
+        match state.replies.get(rpc) {
+            None => Ok(Response::new(Resp::default())),
+            Some(bytes) => Resp::decode(bytes.as_slice())
+                .map(Response::new)
+                .map_err(|e| Status::internal(format!("{rpc}: scripted reply: {e}"))),
+        }
+    }
+
+    fn subscribe(&self, request: Vec<u8>) -> UnboundedReceiverStream<EventItem> {
+        let mut state = self.lock();
+        state.log.push(("SubscribeEvents".to_owned(), request));
+        let (sender, receiver) = unbounded_channel();
+        while let Some(envelope) = state.held.pop_front() {
+            // The receiver is right here, so this cannot fail.
+            let _ = sender.send(Ok(envelope));
+        }
+        state.subscribers.push(sender);
+        UnboundedReceiverStream::new(receiver)
+    }
+
+    fn refuse<T>(rpc: &str) -> Result<Response<T>, Status> {
+        Err(Status::unimplemented(format!("{rpc} is not faked")))
+    }
+}
+
+/// Implements a service's unary RPCs with [`Handler::unary`]; the rest of the
+/// service (streams) is written out after them.
+macro_rules! service {
+    ($trait:path; unary { $($method:ident $rpc:literal $req:ty => $resp:ty;)* } rest { $($rest:tt)* }) => {
+        #[async_trait]
+        impl $trait for Handler {
+            $(
+                async fn $method(&self, request: Request<$req>) -> Result<Response<$resp>, Status> {
+                    self.unary($rpc, request.into_inner().encode_to_vec())
+                }
+            )*
+            $($rest)*
+        }
+    };
+}
+
+service! {
+    pb::account_service_server::AccountService;
+    unary {
+        create_account "CreateAccount" pb::CreateAccountRequest => pb::Account;
+        list_accounts "ListAccounts" pb::ListAccountsRequest => pb::ListAccountsResponse;
+        get_account_status "GetAccountStatus" pb::AccountRef => pb::AccountStatus;
+        connect_account "ConnectAccount" pb::ConnectAccountRequest => pb::AccountStatus;
+        disconnect_account "DisconnectAccount" pb::AccountRef => pb::AccountStatus;
+        logout "Logout" pb::AccountRef => pb::Empty;
+        delete_account "DeleteAccount" pb::AccountRef => pb::Empty;
+    }
+    rest {
+        type PairWithQrStream = FrameStream<pb::PairingUpdate>;
+        async fn pair_with_qr(&self, _: Request<pb::PairWithQrRequest>) -> Result<Response<Self::PairWithQrStream>, Status> {
+            Self::refuse("PairWithQr")
+        }
+        type PairWithCodeStream = FrameStream<pb::PairingUpdate>;
+        async fn pair_with_code(&self, _: Request<pb::PairWithCodeRequest>) -> Result<Response<Self::PairWithCodeStream>, Status> {
+            Self::refuse("PairWithCode")
+        }
+    }
+}
+
+service! {
+    pb::event_service_server::EventService;
+    unary {}
+    rest {
+        type SubscribeEventsStream = UnboundedReceiverStream<EventItem>;
+        async fn subscribe_events(&self, request: Request<pb::SubscribeRequest>) -> Result<Response<Self::SubscribeEventsStream>, Status> {
+            Ok(Response::new(self.subscribe(request.into_inner().encode_to_vec())))
+        }
+    }
+}
+
+service! {
+    pb::messaging_service_server::MessagingService;
+    unary {
+        send_text "SendText" pb::SendTextRequest => pb::SendResult;
+        send_reaction "SendReaction" pb::SendReactionRequest => pb::SendResult;
+        edit_message "EditMessage" pb::EditMessageRequest => pb::SendResult;
+        delete_message "DeleteMessage" pb::DeleteMessageRequest => pb::SendResult;
+        fetch_message_history "FetchMessageHistory" pb::FetchMessageHistoryRequest => pb::FetchMessageHistoryResponse;
+        send_presence "SendPresence" pb::SendPresenceRequest => pb::Empty;
+        mark_read "MarkRead" pb::MarkReadRequest => pb::Empty;
+        mark_chat_read "MarkChatRead" pb::MarkReadRequest => pb::Empty;
+        mark_unread "MarkUnread" pb::MarkReadRequest => pb::Empty;
+        star_message "StarMessage" pb::StarMessageRequest => pb::Empty;
+        archive_chat "ArchiveChat" pb::ArchiveChatRequest => pb::Empty;
+        pin_chat "PinChat" pb::PinChatRequest => pb::Empty;
+        mute_chat "MuteChat" pb::MuteChatRequest => pb::Empty;
+        delete_chat "DeleteChat" pb::DeleteChatRequest => pb::Empty;
+        send_contact "SendContact" pb::SendContactRequest => pb::SendResult;
+        send_interactive_reply "SendInteractiveReply" pb::SendInteractiveReplyRequest => pb::SendResult;
+        send_poll "SendPoll" pb::SendPollRequest => pb::SendPollResult;
+        send_poll_vote "SendPollVote" pb::SendPollVoteRequest => pb::SendResult;
+        aggregate_poll_votes "AggregatePollVotes" pb::AggregatePollVotesRequest => pb::PollTally;
+        post_status_text "PostStatusText" pb::PostStatusTextRequest => pb::SendResult;
+        revoke_status "RevokeStatus" pb::RevokeStatusRequest => pb::SendResult;
+        get_status_audience "GetStatusAudience" pb::AccountRef => pb::StatusAudienceResponse;
+    }
+    rest {
+        async fn send_media(&self, _: Request<Streaming<pb::SendMediaChunk>>) -> Result<Response<pb::SendResult>, Status> {
+            Self::refuse("SendMedia")
+        }
+        async fn post_status_media(&self, _: Request<Streaming<pb::PostStatusMediaChunk>>) -> Result<Response<pb::SendResult>, Status> {
+            Self::refuse("PostStatusMedia")
+        }
+    }
+}
+
+service! {
+    pb::contact_service_server::ContactService;
+    unary {
+        check_on_whats_app "CheckOnWhatsApp" pb::CheckOnWhatsAppRequest => pb::CheckOnWhatsAppResponse;
+        get_profile_picture "GetProfilePicture" pb::JidRequest => pb::ProfilePictureResponse;
+        set_profile_picture "SetProfilePicture" pb::SetProfilePictureRequest => pb::Empty;
+        remove_profile_picture "RemoveProfilePicture" pb::AccountRef => pb::Empty;
+        get_push_name "GetPushName" pb::AccountRef => pb::PushNameResponse;
+        set_push_name "SetPushName" pb::SetPushNameRequest => pb::Empty;
+        get_about "GetAbout" pb::JidRequest => pb::AboutResponse;
+        get_business_profile "GetBusinessProfile" pb::JidRequest => pb::BusinessProfileResponse;
+        subscribe_presence "SubscribePresence" pb::SubscribePresenceRequest => pb::Empty;
+        resolve_lid_pn "ResolveLidPn" pb::ResolveLidPnRequest => pb::ResolveLidPnResponse;
+        list_lid_mappings "ListLidMappings" pb::AccountRef => pb::ListLidMappingsResponse;
+        set_about "SetAbout" pb::SetAboutRequest => pb::Empty;
+        block_contact "BlockContact" pb::JidRequest => pb::Empty;
+        unblock_contact "UnblockContact" pb::JidRequest => pb::Empty;
+        get_blocklist "GetBlocklist" pb::AccountRef => pb::GetBlocklistResponse;
+    }
+    rest {}
+}
+
+/// A running fake relay. Dropping it stops the server and removes the socket.
+pub struct FakeRelay {
+    socket: PathBuf,
+    handler: Handler,
+    server: JoinHandle<()>,
+}
+
+impl FakeRelay {
+    /// `name` keeps sockets of tests running in parallel apart.
+    pub fn start(name: &str) -> Self {
+        let socket = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.sock"));
+        let _ = std::fs::remove_file(&socket);
+        let listener = UnixListener::bind(&socket).expect("bind the fake relay socket");
+        let handler = Handler::default();
+        let services = handler.clone();
+        let server = tokio::spawn(async move {
+            Server::builder()
+                .add_service(pb::account_service_server::AccountServiceServer::new(
+                    services.clone(),
+                ))
+                .add_service(pb::event_service_server::EventServiceServer::new(
+                    services.clone(),
+                ))
+                .add_service(pb::messaging_service_server::MessagingServiceServer::new(
+                    services.clone(),
+                ))
+                .add_service(pb::contact_service_server::ContactServiceServer::new(
+                    services,
+                ))
+                .serve_with_incoming(UnixListenerStream::new(listener))
+                .await
+                .expect("the fake relay stopped");
+        });
+        Self {
+            socket,
+            handler,
+            server,
+        }
+    }
+
+    pub fn socket(&self) -> &Path {
+        &self.socket
+    }
+
+    /// Answers every later call of `rpc` with `reply`.
+    pub fn answer(&self, rpc: &str, reply: &impl Message) {
+        self.handler
+            .lock()
+            .replies
+            .insert(rpc.to_owned(), reply.encode_to_vec());
+    }
+
+    /// Sends an event to every subscriber, or holds it for the next one.
+    pub fn publish(&self, envelope: pb::EventEnvelope) {
+        let mut state = self.handler.lock();
+        state.subscribers.retain(|s| !s.is_closed());
+        if state.subscribers.is_empty() {
+            state.held.push_back(envelope);
+            return;
+        }
+        for subscriber in &state.subscribers {
+            let _ = subscriber.send(Ok(envelope.clone()));
+        }
+    }
+
+    /// The requests received for `rpc`, in order.
+    pub fn requests<M: Message + Default>(&self, rpc: &str) -> Vec<M> {
+        self.handler
+            .lock()
+            .log
+            .iter()
+            .filter(|(name, _)| name == rpc)
+            .map(|(_, bytes)| M::decode(bytes.as_slice()).expect("a recorded request decodes"))
+            .collect()
+    }
+}
+
+impl Drop for FakeRelay {
+    fn drop(&mut self) {
+        self.server.abort();
+        let _ = std::fs::remove_file(&self.socket);
+    }
+}

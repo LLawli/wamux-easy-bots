@@ -1,0 +1,383 @@
+//! The wamux daemon, seen from the bots: its gRPC socket and the translation
+//! between its wire types and [`crate::event`].
+
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+
+use hyper_util::rt::TokioIo;
+use tokio_stream::{Stream, StreamExt};
+use tonic::transport::{Channel, Endpoint, Uri};
+use tower::service_fn;
+use wamux_proto::v1 as pb;
+use wamux_proto::v1::account_service_client::AccountServiceClient;
+use wamux_proto::v1::contact_service_client::ContactServiceClient;
+use wamux_proto::v1::event_service_client::EventServiceClient;
+use wamux_proto::v1::messaging_service_client::MessagingServiceClient;
+
+use crate::event::{
+    Call, CallAction, Connection, Event, EventBody, Message, MessageRef, Presence, Quoted,
+    Reaction, Receipt, ReceiptKind, Sender, ServerAck,
+};
+
+#[derive(Debug, thiserror::Error)]
+pub enum RelayError {
+    #[error("cannot reach wamux at {socket}: {source}")]
+    Connect {
+        socket: PathBuf,
+        source: tonic::transport::Error,
+    },
+    #[error("wamux refused {rpc}: {status}")]
+    Call {
+        rpc: &'static str,
+        status: Box<tonic::Status>,
+    },
+    #[error("wamux answered {rpc} without {field}")]
+    Incomplete {
+        rpc: &'static str,
+        field: &'static str,
+    },
+}
+
+fn refused(rpc: &'static str) -> impl FnOnce(tonic::Status) -> RelayError {
+    move |status| RelayError::Call {
+        rpc,
+        status: Box::new(status),
+    }
+}
+
+/// An account as wamux lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Account {
+    pub uuid: String,
+    /// The name the operator gave the account, if any.
+    pub external_ref: String,
+    /// The account's own jid; empty before pairing.
+    pub jid: String,
+    pub connected: bool,
+}
+
+/// A poll as sent: what is needed to read its votes later.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SentPoll {
+    pub key: MessageRef,
+    /// Votes are encrypted with this; without it they cannot be read.
+    pub secret: Vec<u8>,
+}
+
+pub type EventStream = Pin<Box<dyn Stream<Item = Result<Event, RelayError>> + Send>>;
+
+/// A connection to the wamux socket. Cheap to clone: clones share it.
+#[derive(Clone)]
+pub struct Relay {
+    channel: Channel,
+}
+
+impl Relay {
+    pub async fn connect(socket: &Path) -> Result<Self, RelayError> {
+        let path = socket.to_path_buf();
+        let unreachable = |source| RelayError::Connect {
+            socket: socket.to_path_buf(),
+            source,
+        };
+        // The URI is required by the API and ignored: the connector dials the
+        // socket path instead.
+        let channel = Endpoint::try_from("http://[::1]:50051")
+            .map_err(unreachable)?
+            .connect_with_connector(service_fn(move |_: Uri| {
+                let path = path.clone();
+                async move {
+                    let stream = tokio::net::UnixStream::connect(path).await?;
+                    Ok::<_, std::io::Error>(TokioIo::new(stream))
+                }
+            }))
+            .await
+            .map_err(unreachable)?;
+        Ok(Self { channel })
+    }
+
+    pub async fn accounts(&self) -> Result<Vec<Account>, RelayError> {
+        let response = AccountServiceClient::new(self.channel.clone())
+            .list_accounts(pb::ListAccountsRequest {})
+            .await
+            .map_err(refused("ListAccounts"))?;
+        Ok(response
+            .into_inner()
+            .accounts
+            .into_iter()
+            .map(|a| Account {
+                connected: a.state == pb::ConnectionState::Connected as i32,
+                uuid: a.uuid,
+                external_ref: a.external_ref,
+                jid: jid(a.jid),
+            })
+            .collect())
+    }
+
+    /// Every account's events, as they happen. Events the bots have no use
+    /// for are left out.
+    pub async fn events(&self) -> Result<EventStream, RelayError> {
+        let request = pb::SubscribeRequest {
+            selector: Some(pb::subscribe_request::Selector::AllAccounts(pb::Empty {})),
+            replay_from_ring: 0,
+        };
+        let stream = EventServiceClient::new(self.channel.clone())
+            .subscribe_events(request)
+            .await
+            .map_err(refused("SubscribeEvents"))?
+            .into_inner();
+        Ok(Box::pin(stream.filter_map(|item| match item {
+            Ok(envelope) => from_envelope(envelope).map(Ok),
+            Err(status) => Some(Err(refused("SubscribeEvents")(status))),
+        })))
+    }
+
+    /// Sends a text, quoting `quote` when given. Returns the sent message.
+    pub async fn send_text(
+        &self,
+        account: &str,
+        to: &str,
+        text: &str,
+        quote: Option<&MessageRef>,
+    ) -> Result<MessageRef, RelayError> {
+        let request = pb::SendTextRequest {
+            account: Some(account_ref(account)),
+            to: Some(pb_jid(to)),
+            text: text.to_owned(),
+            quote: quote.map(|q| pb::QuoteContext {
+                quoted: Some(pb_key(q)),
+                participant: q.participant.as_deref().map(pb_jid),
+            }),
+            ..Default::default()
+        };
+        let result = MessagingServiceClient::new(self.channel.clone())
+            .send_text(request)
+            .await
+            .map_err(refused("SendText"))?
+            .into_inner();
+        sent_key("SendText", result.key)
+    }
+
+    pub async fn send_reaction(
+        &self,
+        account: &str,
+        target: &MessageRef,
+        emoji: &str,
+    ) -> Result<MessageRef, RelayError> {
+        let request = pb::SendReactionRequest {
+            account: Some(account_ref(account)),
+            target: Some(pb_key(target)),
+            emoji: emoji.to_owned(),
+        };
+        let result = MessagingServiceClient::new(self.channel.clone())
+            .send_reaction(request)
+            .await
+            .map_err(refused("SendReaction"))?
+            .into_inner();
+        sent_key("SendReaction", result.key)
+    }
+
+    /// `selectable`: how many options one person may pick (1 for a single
+    /// choice, the option count for any number).
+    pub async fn send_poll(
+        &self,
+        account: &str,
+        to: &str,
+        question: &str,
+        options: &[String],
+        selectable: u32,
+    ) -> Result<SentPoll, RelayError> {
+        let request = pb::SendPollRequest {
+            account: Some(account_ref(account)),
+            to: Some(pb_jid(to)),
+            name: question.to_owned(),
+            options: options.to_vec(),
+            selectable_count: selectable,
+        };
+        let result = MessagingServiceClient::new(self.channel.clone())
+            .send_poll(request)
+            .await
+            .map_err(refused("SendPoll"))?
+            .into_inner();
+        Ok(SentPoll {
+            key: sent_key("SendPoll", result.key)?,
+            secret: result.message_secret,
+        })
+    }
+
+    pub async fn subscribe_presence(&self, account: &str, jid: &str) -> Result<(), RelayError> {
+        let request = pb::SubscribePresenceRequest {
+            account: Some(account_ref(account)),
+            jid: Some(pb_jid(jid)),
+        };
+        ContactServiceClient::new(self.channel.clone())
+            .subscribe_presence(request)
+            .await
+            .map_err(refused("SubscribePresence"))?;
+        Ok(())
+    }
+}
+
+fn account_ref(uuid: &str) -> pb::AccountRef {
+    pb::AccountRef {
+        r#ref: Some(pb::account_ref::Ref::Uuid(uuid.to_owned())),
+    }
+}
+
+fn pb_jid(value: &str) -> pb::Jid {
+    pb::Jid {
+        value: value.to_owned(),
+    }
+}
+
+fn pb_key(key: &MessageRef) -> pb::MessageKey {
+    pb::MessageKey {
+        chat: Some(pb_jid(&key.chat)),
+        id: key.id.clone(),
+        from_me: key.from_me,
+        participant: key.participant.as_deref().map(pb_jid),
+    }
+}
+
+fn sent_key(rpc: &'static str, key: Option<pb::MessageKey>) -> Result<MessageRef, RelayError> {
+    key.map(message_ref).ok_or(RelayError::Incomplete {
+        rpc,
+        field: "the sent message's key",
+    })
+}
+
+/// A proto3 jid: absent and empty mean the same.
+fn jid(value: Option<pb::Jid>) -> String {
+    value.map_or_else(String::new, |j| j.value)
+}
+
+fn opt_jid(value: Option<pb::Jid>) -> Option<String> {
+    Some(jid(value)).filter(|j| !j.is_empty())
+}
+
+fn message_ref(key: pb::MessageKey) -> MessageRef {
+    MessageRef {
+        chat: jid(key.chat),
+        id: key.id,
+        from_me: key.from_me,
+        participant: opt_jid(key.participant),
+    }
+}
+
+/// The events the bots use, or `None` for the rest of what wamux reports.
+pub fn from_envelope(envelope: pb::EventEnvelope) -> Option<Event> {
+    use pb::event_envelope::Event as E;
+    let body = match envelope.event? {
+        E::Message(m) => inbound(m),
+        E::Receipt(r) => EventBody::Receipt(receipt(r)),
+        E::Presence(p) => EventBody::Presence(presence(p)),
+        E::Call(c) => EventBody::Call(call(c)),
+        E::ServerAck(a) => EventBody::ServerAck(ServerAck {
+            id: a.id,
+            class: a.class,
+            error: Some(a.error).filter(|e| !e.is_empty()),
+        }),
+        E::Connection(c) => EventBody::Connection(connection(c.state)?),
+        _ => return None,
+    };
+    Some(Event {
+        account: envelope.account_uuid,
+        body,
+    })
+}
+
+fn inbound(m: pb::InboundMessage) -> EventBody {
+    let key = m.key.map_or_else(MessageRef::default, message_ref);
+    let sender = Sender {
+        jid: jid(m.sender),
+        alt: opt_jid(m.sender_alt),
+        push_name: m.push_name,
+    };
+    // WhatsApp sends a reaction as a message whose only content is the emoji.
+    if let Some(target) = m.reaction_target {
+        return EventBody::Reaction(Reaction {
+            key,
+            sender,
+            emoji: m.reaction,
+            target: message_ref(target),
+        });
+    }
+    let text = if m.text.is_empty() { m.caption } else { m.text };
+    EventBody::Message(Message {
+        key,
+        sender,
+        timestamp_ms: m.timestamp,
+        text,
+        mentions: m.mentions.into_iter().map(|x| jid(x.jid)).collect(),
+        quoted: m.quote.and_then(|q| {
+            let quoted = q.quoted?;
+            Some(Quoted {
+                id: quoted.id,
+                participant: opt_jid(q.participant).or_else(|| opt_jid(quoted.participant)),
+            })
+        }),
+        is_edit: m.is_edit,
+        is_delete: m.is_delete,
+        raw: m.raw_message,
+    })
+}
+
+fn receipt(r: pb::ReceiptEvent) -> Receipt {
+    let kind = match pb::ReceiptType::try_from(r.r#type) {
+        Ok(pb::ReceiptType::Delivered) => ReceiptKind::Delivered,
+        Ok(pb::ReceiptType::Read) => ReceiptKind::Read,
+        Ok(pb::ReceiptType::Played) => ReceiptKind::Played,
+        _ => ReceiptKind::Other,
+    };
+    Receipt {
+        chat: jid(r.chat),
+        sender: jid(r.sender),
+        message_ids: r.message_ids,
+        kind,
+    }
+}
+
+fn presence(p: pb::PresenceUpdate) -> Presence {
+    let state = match pb::ChatState::try_from(p.chat_state) {
+        Ok(pb::ChatState::Composing) => "composing",
+        Ok(pb::ChatState::Recording) => "recording",
+        Ok(pb::ChatState::Paused) => "paused",
+        _ => "",
+    };
+    Presence {
+        jid: jid(p.jid),
+        online: p.online,
+        state: state.to_owned(),
+    }
+}
+
+fn call(c: pb::CallEvent) -> Call {
+    use pb::call_event::Action as A;
+    let action = match c.action {
+        Some(A::Offer(_) | A::OfferNotice(_)) => CallAction::Offer,
+        Some(A::Accept(_) | A::PreAccept(_)) => CallAction::Accept,
+        Some(A::Reject(_)) => CallAction::Reject,
+        Some(A::Terminate(_)) => CallAction::Terminate,
+        Some(A::Missed(_)) => CallAction::Missed,
+        _ => CallAction::Other,
+    };
+    Call {
+        from: jid(c.from),
+        call_id: c.call_id,
+        action,
+    }
+}
+
+fn connection(state: i32) -> Option<Connection> {
+    Some(match pb::ConnectionState::try_from(state).ok()? {
+        pb::ConnectionState::Connecting => Connection::Connecting,
+        pb::ConnectionState::Connected => Connection::Connected,
+        pb::ConnectionState::Disconnected => Connection::Disconnected,
+        pb::ConnectionState::LoggedOut => Connection::LoggedOut,
+        pb::ConnectionState::Banned => Connection::Banned,
+        pb::ConnectionState::Unspecified => return None,
+    })
+}
+
+#[cfg(test)]
+#[path = "relay_tests.rs"]
+mod tests;
