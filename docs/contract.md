@@ -138,7 +138,8 @@ belong to the bot: another bot cannot read them.
 
 The key is how a record is found again. One record per person:
 `key="{{sender.lid}}"`. Many records, each its own: `key="{{message.id}}"`
-(the id of the message that started the run, unique). A record found by
+(unique; it is the id of the message being handled, so after an `ask` it is
+the answer's, which is just as unique). A record found by
 `search` carries its key as `{{r.key}}`, which is how a flow changes or
 deletes the record it found:
 
@@ -267,7 +268,7 @@ entry in the event table of the code, its template variables, and a line here.
 | `reply "<text>" [name="<name>"]` | Sends to the conversation, quoting the message that started the run. `name` is for [reactions](#reactions). |
 | `send "<text>" [to="<jid>"] [name="<name>"]` | Sends without quoting, to the conversation or to `to`. |
 | `react "<emoji>"` | Reacts to the message that started the run. |
-| `ask "<text>" into="<var>" [answer=...] [timeout="<dur>"]` | Sends the question and waits for the person's answer. |
+| `ask "<text>" into="<var>" [answer=...] [timeout="<dur>"]` | Sends the question and waits for the person's answer, the whole text of their message. |
 | `poll "<question>" into="<var>" [multiple=#true] { option "<text>" ... }` | Sends a poll and waits for this person's vote: the option chosen, or the list of them with `multiple`. Taking a vote back keeps it waiting. |
 | `set "<var>" "<value>"` | Sets a flow variable. `set "x" ""` empties it. |
 | `add "<var>" <number>` | Adds a number to a variable, which counts as 0 when unset: `add "pontos" 1`, `add "total" "{{valor}}"`, `add "vidas" -1`. A value that is not a number fails the run. |
@@ -300,6 +301,19 @@ while "{{nome}}" not-matches="^[A-Za-z ]{3,30}$" limit=5 {
 
 for each="p" in="todos" { ... }                  // a list variable
 for each="classe" "Guerreiro" "Mago" { ... }     // a literal list
+```
+
+`for` has no counter of its own; `add` keeps one. Numbering a list so a
+person can answer "the 2nd":
+
+```kdl
+search "tarefas" into="todas"
+set "lista" ""
+for each="t" in="todas" {
+    add "n" 1
+    set "lista" "{{lista}}\n{{n}}. {{t.texto}}"
+}
+reply "{{lista}}"
 ```
 
 `else-if` and `else` must follow an `if` or `else-if` directly. `while` stops
@@ -374,7 +388,7 @@ Any string may contain `{{path}}`, replaced when the action runs. To write
 |---|---|
 | `sender.lid`, `sender.phone`, `sender.name` | Who sent the event (`phone` is empty when WhatsApp did not tell) |
 | `chat.jid`, `chat.kind` | The conversation; `kind` is `group` or `dm` |
-| `message.id`, `message.text` | The message; `text` has the leading mention of the bot removed |
+| `message.id`, `message.text` | The message being handled (after an `ask`, the answer); `text` has the leading mention of the bot removed |
 | `message.full-text` | The text exactly as sent |
 | `message.mentions`, `message.quoted.id` | Who it mentions; what it quotes |
 | `reaction.emoji`, `reaction.target-id`, `reaction.message` | On `reaction`; `message` is the reacted message's `name` |
@@ -403,7 +417,13 @@ It receives:
 
 A run that exceeds `timeout` (default `30s`) is killed and counts as failed.
 It runs in the directory of the bot file, where a relative program
-(`./pode-sair.sh`) is looked for.
+(`./pode-sair.sh`) is looked for. `wamux-easy-bots check` makes sure such a
+program is there and executable, and warns when a bare one (`python3`) is not
+in `PATH`.
+
+A script reads a store through the flow: `search` into a variable before the
+`run`, and the records arrive in `vars`, each with its `key`. It never opens
+the bots' database itself.
 
 ### stdin
 

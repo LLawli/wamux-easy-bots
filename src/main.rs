@@ -84,11 +84,16 @@ fn check(paths: &[PathBuf]) -> ExitCode {
         Ok(bots) => {
             let mut failed = false;
             for loaded in &bots {
-                println!("ok: {} ({})", loaded.bot.name, loaded.dir.display());
-                for problem in script_problems(loaded) {
+                let problems = script_problems(loaded);
+                for problem in &problems {
                     let level = if problem.error { "error" } else { "warning" };
                     eprintln!("{level}: {}", problem.message);
-                    failed |= problem.error;
+                }
+                // "ok" only for a bot that can run.
+                if problems.iter().any(|p| p.error) {
+                    failed = true;
+                } else {
+                    println!("ok: {} ({})", loaded.bot.name, loaded.dir.display());
                 }
             }
             if failed {

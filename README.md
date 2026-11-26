@@ -26,7 +26,7 @@ Write one `.kdl` file per bot. A bot looks like
 
 ```sh
 wamux-easy-bots accounts       # wamux's accounts: the name `account` takes, and each number
-wamux-easy-bots check ~/bots   # every problem, with its line and column
+wamux-easy-bots check ~/bots   # every problem in a bot file, and scripts that are not there
 wamux-easy-bots run ~/bots     # runs every bot until stopped
 ```
 

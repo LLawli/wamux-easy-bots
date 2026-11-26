@@ -70,10 +70,14 @@ fn check_finds_a_script_that_is_not_there() {
         "bot \"b\" {\n    account \"a\"\n    listen { dm }\n    commands { command \"c\" { run \"./sumiu.sh\" } }\n}\n",
     )
     .unwrap();
-    let (ok, _, stderr) = cli(&["check", dir.to_str().unwrap()]);
+    let (ok, stdout, stderr) = cli(&["check", dir.to_str().unwrap()]);
     assert!(!ok);
     assert!(
         stderr.contains("error: bot `b`: `./sumiu.sh` does not exist"),
         "{stderr}"
+    );
+    assert!(
+        !stdout.contains("ok: b"),
+        "a bot with an error is not ok: {stdout}"
     );
 }
