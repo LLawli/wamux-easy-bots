@@ -35,6 +35,7 @@ impl Fake {
         self.scripts.push_back(ScriptResult {
             status,
             stdout: stdout.into(),
+            stderr: "falhou aqui\n".into(),
         });
     }
 }
@@ -324,7 +325,7 @@ async fn script_failures() {
     fx.script(Some(2), "");
     assert_eq!(
         run(&plain, &mut fx).await.1,
-        Outcome::Failed("`./x.sh` exited with status 2".into())
+        Outcome::Failed("`./x.sh` exited with status 2: falhou aqui".into())
     );
 
     let mut fx = Fake::default();
@@ -358,7 +359,7 @@ async fn script_as_a_condition() {
     let (_, outcome) = run(&bot, &mut fx).await;
     assert_eq!(
         outcome,
-        Outcome::Failed("`./pode.sh` exited with status 3".into())
+        Outcome::Failed("`./pode.sh` exited with status 3: falhou aqui".into())
     );
     assert_eq!(fx.calls[0].timeout, Duration::from_secs(30));
 }

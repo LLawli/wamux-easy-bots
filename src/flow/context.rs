@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::contract::model::EventKind;
 use crate::event::{Event, EventBody, MessageRef, Sender, is_group};
 use crate::jid;
 
@@ -17,13 +18,29 @@ pub struct Context {
     pub chat: String,
     /// The message a `reply` quotes and a `react` reacts to, when there is one.
     pub message: Option<MessageRef>,
+    /// The event's name, as `on` and `events` write it.
+    pub kind: &'static str,
 }
+
+/// The environment variables a script gets, and the built-in each holds.
+const SCRIPT_ENV: &[(&str, &str)] = &[
+    ("WAMUX_BOT", "bot.name"),
+    ("WAMUX_CHAT", "chat.jid"),
+    ("WAMUX_SENDER_LID", "sender.lid"),
+    ("WAMUX_SENDER_PHONE", "sender.phone"),
+    ("WAMUX_SENDER_NAME", "sender.name"),
+    ("WAMUX_MESSAGE_ID", "message.id"),
+    ("WAMUX_TEXT", "message.text"),
+];
 
 impl Context {
     /// `text` is the message text as the router left it (without the bot's
     /// own leading mention).
     pub fn new(bot: &str, account: &str, event: &Event, text: Option<&str>) -> Self {
-        let mut ctx = Self::default();
+        let mut ctx = Self {
+            kind: kind_of(&event.body).map_or("", EventKind::name),
+            ..Self::default()
+        };
         ctx.set("bot.name", Value::text(bot));
         ctx.set("bot.account", Value::text(account));
         match &event.body {
@@ -79,6 +96,7 @@ impl Context {
     /// The options a person chose in a poll (`vote.options`).
     #[must_use]
     pub fn with_vote(mut self, options: &[String]) -> Self {
+        self.kind = EventKind::PollVote.name();
         self.set("vote.options", texts(options));
         self
     }
@@ -90,6 +108,28 @@ impl Context {
     /// Every built-in variable, by dotted path.
     pub fn builtins(&self) -> &BTreeMap<String, Value> {
         &self.builtins
+    }
+
+    /// The whole event as one JSON object, for a script's stdin:
+    /// `{"event": "message", "sender": {"lid": ...}, "message": {...}}`.
+    pub fn to_json(&self) -> serde_json::Value {
+        let mut root = serde_json::Map::new();
+        root.insert("event".into(), self.kind.into());
+        for (path, value) in &self.builtins {
+            let parts: Vec<&str> = path.split('.').collect();
+            insert_path(&mut root, &parts, json(value));
+        }
+        serde_json::Value::Object(root)
+    }
+
+    /// The common fields as `WAMUX_*` environment variables.
+    pub fn env(&self) -> Vec<(String, String)> {
+        let mut vars = vec![("WAMUX_EVENT".to_owned(), self.kind.to_owned())];
+        vars.extend(SCRIPT_ENV.iter().map(|(name, path)| {
+            let value = self.builtin(path).map_or_else(String::new, Value::render);
+            ((*name).to_owned(), value)
+        }));
+        vars
     }
 
     fn set(&mut self, path: &str, value: Value) {
@@ -111,6 +151,51 @@ impl Context {
             Value::text(sender.phone().unwrap_or_default()),
         );
         self.set("sender.name", Value::text(&sender.push_name));
+    }
+}
+
+fn kind_of(body: &EventBody) -> Option<EventKind> {
+    match body {
+        EventBody::Message(_) => Some(EventKind::Message),
+        EventBody::Reaction(_) => Some(EventKind::Reaction),
+        EventBody::Receipt(_) => Some(EventKind::Receipt),
+        EventBody::Presence(_) => Some(EventKind::Presence),
+        EventBody::Call(_) => Some(EventKind::Call),
+        EventBody::ServerAck(_) | EventBody::Connection(_) => None,
+    }
+}
+
+/// Puts `value` at `a.b.c`, creating the objects on the way.
+fn insert_path(
+    map: &mut serde_json::Map<String, serde_json::Value>,
+    parts: &[&str],
+    value: serde_json::Value,
+) {
+    match parts {
+        [] => {}
+        [leaf] => {
+            map.insert((*leaf).to_owned(), value);
+        }
+        [first, rest @ ..] => {
+            let child = map
+                .entry(*first)
+                .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+            if let serde_json::Value::Object(inner) = child {
+                insert_path(inner, rest, value);
+            }
+        }
+    }
+}
+
+fn json(value: &Value) -> serde_json::Value {
+    match value {
+        Value::Text(text) => text.clone().into(),
+        Value::List(items) => items.iter().map(json).collect(),
+        Value::Record(fields) => fields
+            .iter()
+            .map(|(k, v)| (k.clone(), serde_json::Value::from(v.clone())))
+            .collect::<serde_json::Map<_, _>>()
+            .into(),
     }
 }
 
@@ -158,6 +243,16 @@ mod tests {
         assert_eq!(get("message.quoted.id").as_deref(), Some("Q1"));
         assert_eq!(get("bot.name").as_deref(), Some("rpg"));
         assert_eq!(ctx.chat, "g@g.us");
+
+        let json = ctx.to_json();
+        assert_eq!(json["event"], "message");
+        assert_eq!(json["sender"]["name"], "Ana");
+        assert_eq!(json["message"]["quoted"]["id"], "Q1");
+        assert_eq!(json["message"]["mentions"], serde_json::json!([]));
+        let env = ctx.env();
+        assert!(env.contains(&("WAMUX_EVENT".into(), "message".into())));
+        assert!(env.contains(&("WAMUX_TEXT".into(), "!cadastro".into())));
+        assert!(env.contains(&("WAMUX_SENDER_LID".into(), "111@lid".into())));
         assert_eq!(ctx.message.as_ref().map(|m| m.id.as_str()), Some("M1"));
     }
 }

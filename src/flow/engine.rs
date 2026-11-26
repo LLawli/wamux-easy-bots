@@ -605,7 +605,11 @@ fn exit_failure(program: &str, result: &ScriptResult) -> String {
     let status = result
         .status
         .map_or_else(|| "a signal".to_owned(), |s| format!("status {s}"));
-    format!("`{program}` exited with {status}")
+    // The last thing a failing script printed is usually why it failed.
+    match result.stderr.lines().rev().find(|l| !l.trim().is_empty()) {
+        Some(why) => format!("`{program}` exited with {status}: {}", why.trim()),
+        None => format!("`{program}` exited with {status}"),
+    }
 }
 
 fn compare(op: &CompareOp, value: &str, operand: &str, ignore_case: bool) -> Result<bool, String> {

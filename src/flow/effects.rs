@@ -60,6 +60,8 @@ pub struct ScriptResult {
     /// The exit status; `None` when it was killed (timeout, signal).
     pub status: Option<i32>,
     pub stdout: String,
+    /// Shown to the bot's author when the script fails.
+    pub stderr: String,
 }
 
 pub trait Effects: Send {

@@ -6,3 +6,4 @@ pub mod flow;
 pub mod jid;
 pub mod relay;
 pub mod router;
+pub mod script;

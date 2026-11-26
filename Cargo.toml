@@ -17,7 +17,7 @@ regex = "1.12"
 # adapt a Unix stream into the connector tonic takes.
 hyper-util = { version = "0.1", features = ["tokio"] }
 thiserror = "2"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "process", "io-util"] }
 tokio-stream = "0.1"
 # A position in a flow is saved between messages (src/flow), and scripts
 # exchange JSON with the bots (docs/contract.md, "Scripts").
