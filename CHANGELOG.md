@@ -55,6 +55,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   LLawli/wamux#276 and says so.
 - `sticker`: makes a sticker of the image or video sent with the command, or
   of the one it replies to (still or animated, through ffmpeg) and sends it.
+  A reply that carries only the quoted id finds a media the bot saw arrive.
 - `{{message.media.kind}}` (`image`, `video`, `audio`, `document`,
   `sticker`), `{{message.quoted.sender}}` and `{{message.quoted.media.kind}}`
   tell what a message carries and what it replies to.

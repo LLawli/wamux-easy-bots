@@ -462,6 +462,10 @@ command "figurinha" {
 }
 ```
 
+A reply that quotes a photo without carrying a copy of it (some clients send
+only the quoted message's id) still works when the bot saw that photo arrive:
+it remembers the media of the last 2,000 messages.
+
 A photo becomes a still sticker; a video or GIF becomes an animated one from
 its first 6 seconds; a sticker is sent again as it is. The picture is fitted
 in 512×512 with a transparent border, and the quality is lowered until the

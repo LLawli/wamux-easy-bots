@@ -6,6 +6,7 @@
 mod acks;
 mod handle;
 mod live;
+mod recent_media;
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
@@ -23,6 +24,8 @@ use crate::jid;
 use crate::relay::{Relay, RelayError};
 use crate::router::{Delivery, Router, UnknownAccount};
 use crate::store::{Store, StoreError};
+
+use recent_media::RecentMedia;
 
 pub use acks::{ACK_TIMEOUT, Acks};
 pub use live::{Live, Shared};
@@ -85,6 +88,7 @@ pub struct Runtime {
     shared: Arc<Shared>,
     options: Options,
     queues: HashMap<QueueKey, UnboundedSender<Job>>,
+    recent_media: RecentMedia,
 }
 
 impl Runtime {
@@ -132,6 +136,7 @@ impl Runtime {
             }),
             options,
             queues: HashMap::new(),
+            recent_media: RecentMedia::default(),
         };
         for account in runtime.accounts() {
             runtime.follow_presence(&account).await;
@@ -170,7 +175,8 @@ impl Runtime {
         }
     }
 
-    async fn on_event(&mut self, event: Event) {
+    async fn on_event(&mut self, mut event: Event) {
+        self.recent_media.see(&mut event);
         match &event.body {
             EventBody::ServerAck(ack) => self.shared.acks.arrived(ack),
             EventBody::Connection(Connection::Connected) => {
