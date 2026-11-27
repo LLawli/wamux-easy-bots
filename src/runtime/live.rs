@@ -36,6 +36,19 @@ pub type AdminList = (Instant, Vec<String>);
 /// How long a group's admin list is trusted before it is read again.
 const ADMINS_FRESH: Duration = Duration::from_secs(30);
 
+/// WhatsApp's error code for one participant of a group change, with what
+/// it usually means.
+fn participant_error(code: &str) -> String {
+    let meaning = match code {
+        "401" | "403" => Some("not allowed (is the bot an admin of the group?)"),
+        "404" => Some("not in the group"),
+        "406" => Some("not acceptable"),
+        "409" => Some("already in that state"),
+        _ => None,
+    };
+    meaning.map_or_else(|| format!("error {code}"), |m| format!("{m}, error {code}"))
+}
+
 /// Whether wamux deletes another person's message as a group admin. Until it
 /// does (LLawli/wamux#276) it deletes as the sender, which WhatsApp ignores
 /// for someone else's message, so that is refused here with the reason.
@@ -299,7 +312,10 @@ impl Effects for Live<'_> {
                 .remove(&(self.account.to_owned(), group));
             match refused.first() {
                 None => Ok(()),
-                Some((_, reason)) => Err(format!("WhatsApp did not remove {who}: {reason}")),
+                Some((_, code)) => Err(format!(
+                    "WhatsApp did not remove {who}: {}",
+                    participant_error(code)
+                )),
             }
         }
     }

@@ -288,15 +288,11 @@ impl Relay {
         Ok(response
             .results
             .into_iter()
-            .filter(|r| !r.error.is_empty() || !(r.status.is_empty() || r.status == "200"))
-            .map(|r| {
-                let reason = if r.error.is_empty() {
-                    r.status
-                } else {
-                    r.error
-                };
-                (jid_of(r.jid), reason)
-            })
+            // `status` is WhatsApp's `type` attribute (`admin` on a promotion,
+            // for one), not a result: as in whatsapp-rust's `is_ok`, only an
+            // `error` means the change did not happen.
+            .filter(|r| !r.error.is_empty())
+            .map(|r| (jid_of(r.jid), r.error))
             .collect())
     }
 

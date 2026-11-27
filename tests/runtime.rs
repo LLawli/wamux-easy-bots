@@ -739,6 +739,18 @@ async fn remove_member_by_mention_or_reply_for_admins_only() {
     let mut rig = moderation_rig("rt_remove_member").await;
     let person = |j: &str| vec![pb::Jid { value: j.into() }];
 
+    // A participant's `status` is WhatsApp's `type`, not a result: with no
+    // `error` the removal happened.
+    rig.fake.answer(
+        "RemoveParticipants",
+        &pb::ParticipantsResponse {
+            results: vec![pb::ParticipantChange {
+                jid: jid("333@lid"),
+                status: "remove".into(),
+                ..Default::default()
+            }],
+        },
+    );
     // An admin names whom to remove; the bot's own mention is not a target.
     moderate(&mut rig, "111@lid", "/remover @333", &["333@lid"], None);
     assert_eq!(rig.texts(1).await, ["Removido."]);
@@ -773,7 +785,8 @@ async fn remove_member_by_mention_or_reply_for_admins_only() {
         &pb::ParticipantsResponse {
             results: vec![pb::ParticipantChange {
                 jid: jid("333@lid"),
-                status: "403".into(),
+                status: "remove".into(),
+                error: "404".into(),
                 ..Default::default()
             }],
         },
@@ -781,7 +794,7 @@ async fn remove_member_by_mention_or_reply_for_admins_only() {
     moderate(&mut rig, "111@lid", "/remover @333", &["333@lid"], None);
     assert_eq!(
         rig.texts(5).await[4],
-        "Não deu: WhatsApp did not remove 333@lid: 403"
+        "Não deu: WhatsApp did not remove 333@lid: not in the group, error 404"
     );
 }
 
