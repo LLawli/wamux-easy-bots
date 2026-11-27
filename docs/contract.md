@@ -286,6 +286,7 @@ entry in the event table of the code, its template variables, and a line here.
 | `poll "<question>" into="<var>" [multiple=#true] { option "<text>" ... }` | Sends a poll and waits for this person's vote: the option chosen, or the list of them with `multiple`. Taking a vote back keeps it waiting. |
 | `set "<var>" "<value>"` | Sets a flow variable. `set "x" ""` empties it. |
 | `add "<var>" <number>` | Adds a number to a variable, which counts as 0 when unset: `add "pontos" 1`, `add "total" "{{valor}}"`, `add "vidas" -1`. A value that is not a number fails the run. |
+| `map "<var>" "<value>" [ignore-case=#true] { "<case>" "<result>" ... else "<result>" }` | Sets the variable to the result of the case the value matches (spaces at either end ignored), or to `else`'s. No match and no `else` fails the run. See below. |
 | `save "<store>" key="<key>" { field "<name>" "<value>" ... }` | Writes a record, replacing the one under that key. |
 | `update "<store>" key="<key>" { field "<name>" "<value>" ... }` | Changes the fields named and keeps the others. No record under that key fails the run: `update` never creates one. |
 | `search "<store>" [<field>="<value>" ...] into="<var>" [{ where ... }]` | Finds records whose fields equal the values (`key=` matches the key), in the order they were first saved, and that pass every `where` line. Each record has its fields and `key`. |
@@ -296,6 +297,22 @@ entry in the event table of the code, its template variables, and a line here.
 
 Messages a run sends are delivered in order: each one is sent only after the
 WhatsApp server acknowledged the previous one.
+
+A `map` turns one value into another without a script, such as a grade
+written out into a number:
+
+```kdl
+ask "Que nota você dá, de zero a dez?" into="resposta"
+map "nota" "{{resposta}}" ignore-case=#true {
+    "zero" "0"
+    "cinco" "5"
+    "oito" "8"
+    "três" "3"
+    "tres" "3"
+    else "?"
+}
+if "{{nota}}" equals="?" { reply "Não entendi a nota."; stop }
+```
 
 ## Control flow
 

@@ -558,3 +558,19 @@ fn search_where_lines() {
     );
     has_error(&search("filtro \"x\""), "expected one of: where");
 }
+
+#[test]
+fn map_tables() {
+    ok(&command(
+        "map \"n\" \"x\" ignore-case=#true { \"oito\" \"8\"; três \"3\"; else \"?\" }\nreply \"{{n}}\"",
+    ));
+    has_error(
+        &command("map \"n\" \"x\" ignore-case=#true { \"Oito\" \"8\"; \"oito\" \"8\" }"),
+        "the case `oito` appears more than once",
+    );
+    has_error(&command("map \"n\" \"x\" { }"), "`map` has no case");
+    has_error(
+        &command("map \"n\" \"x\" { \"oito\" }"),
+        "expected `\"oito\" \"<result>\"`",
+    );
+}

@@ -72,8 +72,8 @@ const BOT_CHILDREN: &[&str] = &[
 ];
 const LISTEN_CHILDREN: &[&str] = &["group", "groups", "contact", "dm", "answers"];
 const ACTIONS: &[&str] = &[
-    "reply", "send", "react", "ask", "poll", "set", "add", "save", "update", "search", "delete",
-    "run", "stop", "if", "else-if", "else", "while", "for",
+    "reply", "send", "react", "ask", "poll", "set", "add", "map", "save", "update", "search",
+    "delete", "run", "stop", "if", "else-if", "else", "while", "for",
 ];
 const COMBINATORS: &[&str] = &["all", "any", "none"];
 const CONDITION_USAGE: &str = "a condition is `\"<value>\" <operator>=\"<operand>\"`, \
@@ -820,6 +820,7 @@ impl Parser {
             "poll" => self.poll(node, scope),
             "set" => self.set(node, scope),
             "add" => self.add(node, scope),
+            "map" => self.map(node, scope),
             "save" => self.save(node, scope, false),
             "update" => self.save(node, scope, true),
             "search" => self.search(node, scope),
@@ -968,6 +969,69 @@ impl Parser {
         Some(Action::Set {
             var: var?,
             value: value?,
+        })
+    }
+
+    fn map(&mut self, node: &KdlNode, scope: &mut VarScope) -> Option<Action> {
+        let usage = "map \"<name>\" \"<value>\" { \"<case>\" \"<result>\" ... }";
+        let e = self.entries(node, Some(&["ignore-case"]));
+        if !self.expect_args(node, &e, 2, usage) {
+            return None;
+        }
+        let value = self.template(e.args[1], scope);
+        let ignore_case = match e.prop("ignore-case") {
+            Some(entry) => self.boolean(entry)?,
+            None => false,
+        };
+        let children = self.children(node, usage)?;
+        let mut cases: Vec<(String, Template)> = Vec::new();
+        let mut otherwise = None;
+        for child in children.nodes() {
+            let case = name(child).to_owned();
+            let e = self.entries(child, Some(&[]));
+            self.no_children(child);
+            let line = format!("\"{case}\" \"<result>\"");
+            if !self.expect_args(child, &e, 1, &line) {
+                continue;
+            }
+            let Some(result) = self.template(e.args[0], scope) else {
+                continue;
+            };
+            let fold = |s: &str| {
+                let s = s.trim();
+                if ignore_case {
+                    s.to_lowercase()
+                } else {
+                    s.to_owned()
+                }
+            };
+            if case == "else" {
+                if otherwise.is_some() {
+                    self.err(node_span(child), "`else` appears more than once");
+                }
+                otherwise = Some(result);
+            } else if cases.iter().any(|(c, _)| fold(c) == fold(&case)) {
+                self.err(
+                    node_span(child),
+                    format!("the case `{case}` appears more than once"),
+                );
+            } else {
+                cases.push((case, result));
+            }
+        }
+        if cases.is_empty() {
+            self.err(
+                node_span(node),
+                "`map` has no case: add lines like `\"oito\" \"8\"`",
+            );
+        }
+        let var = self.var_name(e.args[0]).map(|v| scope.declare(v))?;
+        Some(Action::Map {
+            var,
+            value: value?,
+            cases,
+            otherwise,
+            ignore_case,
         })
     }
 

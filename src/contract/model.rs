@@ -223,6 +223,14 @@ pub enum Action {
         var: String,
         value: Template,
     },
+    /// Looks a value up in a table: `"oito" "8"` lines, and `else`.
+    Map {
+        var: String,
+        value: Template,
+        cases: Vec<(String, Template)>,
+        otherwise: Option<Template>,
+        ignore_case: bool,
+    },
     /// Adds a number to a variable (an unset one counts as 0).
     Add {
         var: String,

@@ -36,6 +36,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `vars` (lists from `search` included, each record with its `key`), so it
   can work on what the flow found. docs/contract.md now shows the stdin
   object.
+- `map "<var>" "<value>" { "oito" "8" ... else "?" }`: a lookup table in a
+  bot file, such as a grade written out into a number.
 - `search ... { where "<field>" contains="..." }`: a search compares fields
   with any condition operator, not only equality.
 - `for ... index="<var>"` numbers the items from 1.

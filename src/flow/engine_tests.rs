@@ -643,3 +643,33 @@ async fn search_where_compares_like_a_condition() {
     run(&finding, &mut fx).await;
     assert_eq!(fx.texts(), ["1 K1", "1 Leite em pó"]);
 }
+
+#[tokio::test]
+async fn map_looks_a_value_up() {
+    let grading = bot(
+        "ask \"Nota?\" into=\"r\"\nmap \"nota\" \"{{r}}\" ignore-case=#true {\n \"oito\" \"8\"\n três \"3\"\n \"dez\" \"{{r}}=10\"\n else \"?\"\n}\nreply \"{{nota}}\"",
+    );
+    for (typed, expected) in [
+        (" Oito ", "8"),
+        ("TRÊS", "3"),
+        ("dez", "dez=10"),
+        ("onze", "?"),
+    ] {
+        let mut fx = Fake::default();
+        let (mut cursor, _) = run(&grading, &mut fx).await;
+        answer(&grading, &mut cursor, typed, &mut fx).await;
+        assert_eq!(
+            fx.texts().last().map(String::as_str),
+            Some(expected),
+            "{typed}"
+        );
+    }
+
+    let strict = bot("map \"n\" \"onze\" { \"oito\" \"8\" }");
+    let mut fx = Fake::default();
+    let (_, outcome) = run(&strict, &mut fx).await;
+    assert_eq!(
+        outcome,
+        Outcome::Failed("`map` into `n`: `onze` matches no case".into())
+    );
+}

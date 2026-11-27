@@ -507,6 +507,19 @@ impl<E: Effects> Run<'_, E> {
                 let value = Value::Text(self.render(value, &cur.vars));
                 cur.vars.insert(var.clone(), value);
             }
+            Action::Map {
+                var,
+                value,
+                cases,
+                otherwise,
+                ignore_case,
+            } => {
+                let value = self.render(value, &cur.vars);
+                let result = map_case(&value, cases, otherwise.as_ref(), *ignore_case)
+                    .ok_or_else(|| format!("`map` into `{var}`: `{value}` matches no case"))?;
+                let result = Value::Text(self.render(result, &cur.vars));
+                cur.vars.insert(var.clone(), result);
+            }
             Action::Add { var, amount } => {
                 let current = cur.vars.get(var).map_or_else(String::new, Value::render);
                 let current = if current.trim().is_empty() {
@@ -841,6 +854,30 @@ fn matches(
         .build()
         .map(|re| re.is_match(value))
         .map_err(|e| format!("`{pattern}` is not a valid regular expression: {e}"))
+}
+
+/// The result for `value` in a `map`: its case (spaces at either end
+/// ignored, and case when asked), or `else`.
+fn map_case<'a>(
+    value: &str,
+    cases: &'a [(String, Template)],
+    otherwise: Option<&'a Template>,
+    ignore_case: bool,
+) -> Option<&'a Template> {
+    let fold = |s: &str| {
+        let s = s.trim();
+        if ignore_case {
+            s.to_lowercase()
+        } else {
+            s.to_owned()
+        }
+    };
+    let wanted = fold(value);
+    cases
+        .iter()
+        .find(|(case, _)| fold(case) == wanted)
+        .map(|(_, result)| result)
+        .or(otherwise)
 }
 
 /// A number as text: no `.0` on a whole number, and no float noise
