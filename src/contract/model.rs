@@ -243,6 +243,8 @@ pub enum Action {
         store: String,
         filters: Vec<(String, Template)>,
         into: String,
+        /// `where` lines: comparisons other than equality.
+        wheres: Vec<Where>,
     },
     Delete {
         store: String,
@@ -278,6 +280,16 @@ pub const DEFAULT_WHILE_LIMIT: u32 = 100;
 /// literal the file accepts is one the comparison can use.
 pub fn number(text: &str) -> Option<f64> {
     text.trim().replace(',', ".").parse().ok()
+}
+
+/// `where "<field>" <op>="<operand>"` in a `search`: the record's field
+/// (or `key`) compared the way a condition compares.
+#[derive(Debug, Clone)]
+pub struct Where {
+    pub field: String,
+    pub op: CompareOp,
+    pub operand: Template,
+    pub ignore_case: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

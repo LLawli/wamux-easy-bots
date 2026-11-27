@@ -12,7 +12,7 @@ use super::model::{
     Action, AnswerMode, Block, Bot, Command, Commands, CompareOp, Condition,
     DEFAULT_SCRIPT_TIMEOUT, DEFAULT_WHILE_LIMIT, EventHandler, EventKind, Expiry, ForSource,
     Forward, Handler, Listen, ListenRule, Memory, MemoryMode, Output, ReactionTarget, Scope,
-    Script, Store, Trigger, Unknown,
+    Script, Store, Trigger, Unknown, Where,
 };
 use super::template::{Path, Template};
 
@@ -1054,9 +1054,16 @@ impl Parser {
         let usage = "search \"<store>\" <field>=\"<value>\" into=\"<name>\"";
         // Every setting other than `into` is a field to match.
         let e = self.entries(node, None);
-        self.no_children(node);
         if !self.expect_args(node, &e, 1, usage) {
             return None;
+        }
+        let mut wheres = Vec::new();
+        for child in nodes_of(node.children()) {
+            if name(child) != "where" {
+                self.unknown_node(child, &["where"]);
+                continue;
+            }
+            wheres.extend(self.search_where(child, scope));
         }
         let store = self.store_ref(e.args[0]);
         let into = self.target_var(node, &e, usage);
@@ -1076,6 +1083,42 @@ impl Parser {
             store: store?,
             filters,
             into: into?,
+            wheres,
+        })
+    }
+
+    /// `where "<field>" <op>="<operand>" [ignore-case=#true]`.
+    fn search_where(&mut self, node: &KdlNode, scope: &mut VarScope) -> Option<Where> {
+        let usage = "where \"<field>\" <operator>=\"<value>\"";
+        let mut allowed = CompareOp::NAMES.to_vec();
+        allowed.push("ignore-case");
+        let e = self.entries(node, Some(&allowed));
+        self.no_children(node);
+        let ops: Vec<(&str, &KdlEntry)> = e
+            .props
+            .iter()
+            .copied()
+            .filter(|(n, _)| CompareOp::NAMES.contains(n))
+            .collect();
+        let ([field], [(op, operand)]) = (e.args.as_slice(), ops.as_slice()) else {
+            self.err(
+                node_span(node),
+                format!("expected `{usage}`, with one operator"),
+            );
+            return None;
+        };
+        let field = self.name_value(field);
+        let ignore_case = match e.prop("ignore-case") {
+            Some(entry) => self.boolean(entry)?,
+            None => false,
+        };
+        let operand_t = self.template(operand, scope)?;
+        let op = self.compare_op(op, operand, &operand_t, ignore_case);
+        Some(Where {
+            field: field?,
+            op,
+            operand: operand_t,
+            ignore_case,
         })
     }
 
@@ -1336,45 +1379,63 @@ impl Parser {
         };
         let value_t = self.template(value, scope);
         let operand_t = self.template(operand, scope)?;
-        let numeric = matches!(op, "gt" | "gte" | "lt" | "lte");
-        if numeric {
-            if ignore_case {
-                self.err(
-                    entry_span(operand),
-                    "`ignore-case` does not apply to numbers",
-                );
-            }
-            for (entry, template) in [(operand, Some(&operand_t)), (value, value_t.as_ref())] {
-                if let Some(lit) = template.and_then(Template::as_literal)
-                    && super::model::number(&lit).is_none()
-                {
-                    self.err(
-                        entry_span(entry),
-                        format!("`{lit}` is not a number, so `{op}` cannot compare it"),
-                    );
-                }
-            }
+        if matches!(op, "gt" | "gte" | "lt" | "lte")
+            && let Some(lit) = value_t.as_ref().and_then(Template::as_literal)
+            && super::model::number(&lit).is_none()
+        {
+            self.err(
+                entry_span(value),
+                format!("`{lit}` is not a number, so `{op}` cannot compare it"),
+            );
         }
-        let op = match op {
-            "equals" => CompareOp::Equals,
-            "not-equals" => CompareOp::NotEquals,
-            "contains" => CompareOp::Contains,
-            "not-contains" => CompareOp::NotContains,
-            "starts-with" => CompareOp::StartsWith,
-            "ends-with" => CompareOp::EndsWith,
-            "matches" => CompareOp::Matches(self.regex(operand, &operand_t, ignore_case)),
-            "not-matches" => CompareOp::NotMatches(self.regex(operand, &operand_t, ignore_case)),
-            "gt" => CompareOp::Gt,
-            "gte" => CompareOp::Gte,
-            "lt" => CompareOp::Lt,
-            _ => CompareOp::Lte,
-        };
+        let op = self.compare_op(op, operand, &operand_t, ignore_case);
         Some(Condition::Compare {
             value: value_t?,
             op,
             operand: operand_t,
             ignore_case,
         })
+    }
+
+    /// The operator of a comparison, shared by conditions and `where`: a
+    /// literal pattern is compiled now, a literal number is checked now.
+    fn compare_op(
+        &mut self,
+        op: &str,
+        operand: &KdlEntry,
+        operand_t: &Template,
+        ignore_case: bool,
+    ) -> CompareOp {
+        if matches!(op, "gt" | "gte" | "lt" | "lte") {
+            if ignore_case {
+                self.err(
+                    entry_span(operand),
+                    "`ignore-case` does not apply to numbers",
+                );
+            }
+            if let Some(lit) = operand_t.as_literal()
+                && super::model::number(&lit).is_none()
+            {
+                self.err(
+                    entry_span(operand),
+                    format!("`{lit}` is not a number, so `{op}` cannot compare it"),
+                );
+            }
+        }
+        match op {
+            "equals" => CompareOp::Equals,
+            "not-equals" => CompareOp::NotEquals,
+            "contains" => CompareOp::Contains,
+            "not-contains" => CompareOp::NotContains,
+            "starts-with" => CompareOp::StartsWith,
+            "ends-with" => CompareOp::EndsWith,
+            "matches" => CompareOp::Matches(self.regex(operand, operand_t, ignore_case)),
+            "not-matches" => CompareOp::NotMatches(self.regex(operand, operand_t, ignore_case)),
+            "gt" => CompareOp::Gt,
+            "gte" => CompareOp::Gte,
+            "lt" => CompareOp::Lt,
+            _ => CompareOp::Lte,
+        }
     }
 
     fn regex(&mut self, entry: &KdlEntry, pattern: &Template, ignore_case: bool) -> Option<Regex> {

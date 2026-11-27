@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use crate::contract::Bot;
 use crate::contract::model::{
     Action, AnswerMode, Block, CompareOp, Condition, DEFAULT_SCRIPT_TIMEOUT, EventKind, ForSource,
-    Handler, Output, ReactionTarget, Script, Unknown,
+    Handler, Output, ReactionTarget, Script, Unknown, Where,
 };
 use crate::contract::template::{Part, Path, Template};
 
@@ -530,22 +530,9 @@ impl<E: Effects> Run<'_, E> {
                 store,
                 filters,
                 into,
+                wheres,
             } => {
-                let filters: Vec<(String, String)> = filters
-                    .iter()
-                    .map(|(field, value)| (field.clone(), self.render(value, &cur.vars)))
-                    .collect();
-                let found = self.fx.store_search(store, &filters).await?;
-                // `key` is the record's own key, read as `{{r.key}}`.
-                let list = Value::List(
-                    found
-                        .into_iter()
-                        .map(|(key, mut record)| {
-                            record.insert("key".to_owned(), key);
-                            Value::Record(record)
-                        })
-                        .collect(),
-                );
+                let list = self.search(store, filters, wheres, &cur.vars).await?;
                 cur.vars.insert(into.clone(), list);
             }
             Action::Update { store, key, fields } => {
@@ -574,6 +561,47 @@ impl<E: Effects> Run<'_, E> {
             | Action::Stop => {}
         }
         Ok(())
+    }
+
+    /// The records of a `search`, as a list of records with their `key`.
+    /// Equality runs in SQL, on the indexes; `where` lines here, with the
+    /// comparisons conditions use.
+    async fn search(
+        &mut self,
+        store: &str,
+        filters: &[(String, Template)],
+        wheres: &[Where],
+        vars: &BTreeMap<String, Value>,
+    ) -> Result<Value, String> {
+        let filters: Vec<(String, String)> = filters
+            .iter()
+            .map(|(field, value)| (field.clone(), self.render(value, vars)))
+            .collect();
+        let mut found = self.fx.store_search(store, &filters).await?;
+        for w in wheres {
+            let operand = self.render(&w.operand, vars);
+            let mut kept = Vec::with_capacity(found.len());
+            for (key, record) in found {
+                let value = if w.field == "key" {
+                    key.as_str()
+                } else {
+                    record.get(&w.field).map_or("", String::as_str)
+                };
+                if compare(&w.op, value, &operand, w.ignore_case)? {
+                    kept.push((key, record));
+                }
+            }
+            found = kept;
+        }
+        Ok(Value::List(
+            found
+                .into_iter()
+                .map(|(key, mut record)| {
+                    record.insert("key".to_owned(), key);
+                    Value::Record(record)
+                })
+                .collect(),
+        ))
     }
 
     async fn run_script(

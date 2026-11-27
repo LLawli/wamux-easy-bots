@@ -531,3 +531,30 @@ fn for_can_name_its_index() {
         "built-in name",
     );
 }
+
+#[test]
+fn search_where_lines() {
+    let source = bot(
+        "store \"s\" { }\ncommands { command \"c\" { search \"s\" into=\"r\" { where \"texto\" contains=\"x\" ignore-case=#true; where \"n\" gt=1 } } }",
+    );
+    let loaded = ok(&source);
+    assert!(matches!(body(&loaded), [Action::Search { wheres, .. }] if wheres.len() == 2));
+    let search = |line: &str| {
+        bot(&format!(
+            "store \"s\" {{ }}\ncommands {{ command \"c\" {{ search \"s\" into=\"r\" {{ {line} }} }} }}"
+        ))
+    };
+    has_error(
+        &search("where \"texto\" contains=\"a\" equals=\"b\""),
+        "with one operator",
+    );
+    has_error(
+        &search("where \"texto\" matches=\"(\""),
+        "invalid regular expression",
+    );
+    has_error(
+        &search("where \"n\" gt=\"muitos\""),
+        "`muitos` is not a number",
+    );
+    has_error(&search("filtro \"x\""), "expected one of: where");
+}

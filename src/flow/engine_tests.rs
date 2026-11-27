@@ -618,3 +618,28 @@ async fn for_numbers_its_items_even_across_an_ask() {
     answer(&numbered, &mut cursor, "ok", &mut fx).await;
     assert_eq!(fx.texts(), ["E o b?", " 1.a 2.b 3.c"]);
 }
+
+#[tokio::test]
+async fn search_where_compares_like_a_condition() {
+    let finding = bot(
+        "search \"s\" feito=\"nao\" into=\"r\" {\n where \"texto\" contains=\"LEITE\" ignore-case=#true\n where \"qtd\" gte=2\n}\nreply \"{{r.count}} {{r.0.key}}\"\nsearch \"s\" into=\"k\" { where \"key\" starts-with=\"K3\" }\nreply \"{{k.count}} {{k.0.texto}}\"",
+    );
+    let mut fx = Fake::default();
+    for (key, texto, qtd, feito) in [
+        ("K1", "comprar leite", "3", "nao"),
+        ("K2", "leite de coco", "1", "nao"),
+        ("K3", "Leite em pó", "5", "sim"),
+        ("K4", "pão", "9", "nao"),
+    ] {
+        fx.stores.insert(
+            ("s".into(), key.into()),
+            Record::from([
+                ("texto".to_owned(), texto.to_owned()),
+                ("qtd".to_owned(), qtd.to_owned()),
+                ("feito".to_owned(), feito.to_owned()),
+            ]),
+        );
+    }
+    run(&finding, &mut fx).await;
+    assert_eq!(fx.texts(), ["1 K1", "1 Leite em pó"]);
+}

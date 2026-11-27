@@ -36,6 +36,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `vars` (lists from `search` included, each record with its `key`), so it
   can work on what the flow found. docs/contract.md now shows the stdin
   object.
+- `search ... { where "<field>" contains="..." }`: a search compares fields
+  with any condition operator, not only equality.
 - `for ... index="<var>"` numbers the items from 1.
 - `update "<store>" key="..." { field ... }` changes some fields of a record
   and keeps the rest; `save` replaces the whole record.

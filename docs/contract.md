@@ -150,6 +150,20 @@ for each="t" in="achadas" {
 }
 ```
 
+Beyond equality, `where` lines compare a field (or `key`) with any
+[condition operator](#conditions):
+
+```kdl
+search "tarefas" feito="nao" into="achadas" {
+    where "texto" contains="{{command.args}}" ignore-case=#true
+    where "prioridade" gte=2
+}
+```
+
+Equalities written as settings use the store's indexes; `where` lines are
+checked on what they leave, so a store searched by `where` alone is read
+whole.
+
 `key` is therefore not a field name. A `save` or `delete` whose key comes out
 empty fails the run (it would save a record nothing can find); `stored=` with
 an empty key is false.
@@ -274,7 +288,7 @@ entry in the event table of the code, its template variables, and a line here.
 | `add "<var>" <number>` | Adds a number to a variable, which counts as 0 when unset: `add "pontos" 1`, `add "total" "{{valor}}"`, `add "vidas" -1`. A value that is not a number fails the run. |
 | `save "<store>" key="<key>" { field "<name>" "<value>" ... }` | Writes a record, replacing the one under that key. |
 | `update "<store>" key="<key>" { field "<name>" "<value>" ... }` | Changes the fields named and keeps the others. No record under that key fails the run: `update` never creates one. |
-| `search "<store>" [<field>="<value>" ...] into="<var>"` | Finds records whose fields equal the values (`key=` matches the key), in the order they were first saved. Each record has its fields and `key`. |
+| `search "<store>" [<field>="<value>" ...] into="<var>" [{ where ... }]` | Finds records whose fields equal the values (`key=` matches the key), in the order they were first saved, and that pass every `where` line. Each record has its fields and `key`. |
 | `delete "<store>" key="<key>"` | Removes a record. |
 | `run "<program>" "<arg>" ... [into="<var>"] [output="text"] [timeout="<dur>"]` | Runs a script. With `into`, its stdout (spaces and newlines at either end removed) goes to a variable; without it, its output is sent. |
 | `stop` | Ends the run and releases the position in the flow. |
