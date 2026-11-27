@@ -604,3 +604,17 @@ async fn update_marks_a_found_record_without_copying_its_fields() {
     );
     assert!(fx.stores.is_empty(), "update never creates a record");
 }
+
+#[tokio::test]
+async fn for_numbers_its_items_even_across_an_ask() {
+    let numbered = bot(
+        "set \"lista\" \"\"\nfor each=\"x\" \"a\" \"b\" \"c\" index=\"n\" {\n if \"{{n}}\" equals=2 { ask \"E o {{x}}?\" into=\"r\" }\n set \"lista\" \"{{lista}} {{n}}.{{x}}\"\n}\nreply \"{{lista}}\"",
+    );
+    let mut fx = Fake::default();
+    let (cursor, outcome) = run(&numbered, &mut fx).await;
+    assert_eq!(outcome, Outcome::Waiting);
+    let mut cursor: crate::flow::Cursor =
+        serde_json::from_str(&serde_json::to_string(&cursor).unwrap()).unwrap();
+    answer(&numbered, &mut cursor, "ok", &mut fx).await;
+    assert_eq!(fx.texts(), ["E o b?", " 1.a 2.b 3.c"]);
+}

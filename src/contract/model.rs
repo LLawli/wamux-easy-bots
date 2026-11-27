@@ -266,6 +266,8 @@ pub enum Action {
         var: String,
         source: ForSource,
         body: Block,
+        /// `index="<var>"`: the item's position, from 1.
+        index: Option<String>,
     },
 }
 

@@ -1154,7 +1154,7 @@ impl Parser {
 
     fn for_loop(&mut self, node: &KdlNode, scope: &mut VarScope) -> Option<Action> {
         let usage = "for each=\"<name>\" in=\"<list>\" { ... }` or `for each=\"<name>\" \"a\" \"b\" { ... }";
-        let e = self.entries(node, Some(&["each", "in"]));
+        let e = self.entries(node, Some(&["each", "in", "index"]));
         let source = match (e.prop("in"), e.args.is_empty()) {
             (Some(list), true) => self.var_ref(list, scope).map(ForSource::Variable),
             (None, false) => {
@@ -1177,12 +1177,17 @@ impl Parser {
             None
         };
         let var = var.map(|v| scope.declare(v));
+        let index = match e.prop("index") {
+            Some(entry) => Some(self.var_name(entry).map(|v| scope.declare(v))?),
+            None => None,
+        };
         let children = self.children(node, "for ... { ... }")?;
         let body = self.block(Some(children), scope);
         Some(Action::For {
             var: var?,
             source: source?,
             body,
+            index,
         })
     }
 

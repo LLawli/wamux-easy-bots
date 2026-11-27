@@ -304,17 +304,23 @@ for each="p" in="todos" { ... }                  // a list variable
 for each="classe" "Guerreiro" "Mago" { ... }     // a literal list
 ```
 
-`for` has no counter of its own; `add` keeps one. Numbering a list so a
-person can answer "the 2nd":
+`index="<var>"` numbers the items from 1, so a person can answer "the 2nd":
 
 ```kdl
 search "tarefas" into="todas"
 set "lista" ""
-for each="t" in="todas" {
-    add "n" 1
+for each="t" in="todas" index="n" {
     set "lista" "{{lista}}\n{{n}}. {{t.texto}}"
 }
 reply "{{lista}}"
+```
+
+and the same loop finds the one they named:
+
+```kdl
+for each="t" in="todas" index="n" {
+    if "{{n}}" equals="{{command.args}}" { delete "tarefas" key="{{t.key}}" }
+}
 ```
 
 `else-if` and `else` must follow an `if` or `else-if` directly. `while` stops

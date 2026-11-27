@@ -520,3 +520,14 @@ fn update_reads_like_save() {
         "`update` has no `field",
     );
 }
+
+#[test]
+fn for_can_name_its_index() {
+    ok(&command(
+        "for each=\"x\" \"a\" \"b\" index=\"n\" { reply \"{{n}} {{x}}\" }",
+    ));
+    has_error(
+        &command("for each=\"x\" \"a\" index=\"sender\" { stop }"),
+        "built-in name",
+    );
+}

@@ -72,6 +72,9 @@ enum FrameKind {
         var: String,
         items: Vec<Value>,
         next: usize,
+        /// A saved position from before `index=` existed has none.
+        #[serde(default)]
+        index: Option<String>,
     },
 }
 
@@ -314,9 +317,18 @@ impl<E: Effects> Run<'_, E> {
                 }
                 Ok(())
             }
-            FrameKind::For { var, items, next } => {
+            FrameKind::For {
+                var,
+                items,
+                next,
+                index,
+            } => {
                 if let Some(item) = items.get(next).cloned() {
                     cur.vars.insert(var.clone(), item);
+                    if let Some(index) = &index {
+                        cur.vars
+                            .insert(index.clone(), Value::text((next + 1).to_string()));
+                    }
                     cur.frames.push(Frame {
                         path: frame.path,
                         index: 0,
@@ -324,6 +336,7 @@ impl<E: Effects> Run<'_, E> {
                             var,
                             items,
                             next: next + 1,
+                            index,
                         },
                     });
                 }
@@ -368,7 +381,9 @@ impl<E: Effects> Run<'_, E> {
                     });
                 }
             }
-            Action::For { var, source, .. } => {
+            Action::For {
+                var, source, index, ..
+            } => {
                 let items = match source {
                     ForSource::Variable(v) => cur.vars.get(v).map_or_else(Vec::new, Value::items),
                     ForSource::Literal(items) => items
@@ -378,6 +393,9 @@ impl<E: Effects> Run<'_, E> {
                 };
                 if let Some(first) = items.first().cloned() {
                     cur.vars.insert(var.clone(), first);
+                    if let Some(index) = index {
+                        cur.vars.insert(index.clone(), Value::text("1"));
+                    }
                     cur.frames.push(Frame {
                         path: child(Sub::Body),
                         index: 0,
@@ -385,6 +403,7 @@ impl<E: Effects> Run<'_, E> {
                             var: var.clone(),
                             items,
                             next: 1,
+                            index: index.clone(),
                         },
                     });
                 }
