@@ -121,22 +121,36 @@ async fn on_message(
     // otherwise `answers any` would hold a person in an `ask` until it expires.
     let is_command =
         matches!(entry, Entry::Run(_)) && matches!(bot.handler, Some(Handler::Commands(_)));
-    if !is_command
-        && let Some(mut cursor) = load(live, position).await
-        && answers(bot, &cursor, event, delivery)
-    {
-        let into = cursor
-            .waiting
-            .as_ref()
-            .map_or("", |w| w.into.as_str())
-            .to_owned();
-        debug!(
-            "bot `{}`: the message answers the wait for `{into}`",
-            bot.name
-        );
-        let outcome = resume(bot, &mut cursor, Value::text(text), ctx, live).await;
-        save(live, position, &cursor, outcome).await;
-        return;
+    let saved = if is_command {
+        None
+    } else {
+        load(live, position).await
+    };
+    if let Some(mut cursor) = saved {
+        if answers(bot, &cursor, event, delivery) {
+            let into = cursor
+                .waiting
+                .as_ref()
+                .map_or("", |w| w.into.as_str())
+                .to_owned();
+            debug!(
+                "bot `{}`: the message answers the wait for `{into}`",
+                bot.name
+            );
+            let outcome = resume(bot, &mut cursor, Value::text(text), ctx, live).await;
+            save(live, position, &cursor, outcome).await;
+            return;
+        }
+        // A flow has no command to start over with: a question waits for its
+        // answer (or for the position to expire) instead of being dropped by
+        // a message that does not answer it.
+        if matches!(bot.handler, Some(Handler::Flow(_))) && cursor.waiting.is_some() {
+            debug!(
+                "bot `{}`: ignored: a question waits, and this message does not answer it",
+                bot.name
+            );
+            return;
+        }
     }
     match entry {
         Entry::Run(root) => {

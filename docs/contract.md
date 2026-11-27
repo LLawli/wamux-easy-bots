@@ -217,7 +217,9 @@ flow {
 
 For bots that are not command-driven: every accepted message runs the flow,
 unless it answers a waiting `ask` or `poll`, in which case the flow resumes
-there.
+there. While a question waits, a message that does not answer it (per
+`answers`) is ignored: the flow keeps waiting until it is answered or the
+position expires. With `commands`, a command starts over instead.
 
 ### `forward`
 

@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- In a `flow` bot, a message that does not answer a waiting question no
+  longer restarts the flow and drops the question; it is ignored until the
+  question is answered or expires.
 - A record found by `search` carries its key (`{{r.key}}`), so a flow can
   change or delete the record it found; before, the key read as empty, and a
   `save`/`delete` with an empty key silently wrote or removed the wrong

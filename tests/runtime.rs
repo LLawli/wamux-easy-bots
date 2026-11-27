@@ -534,3 +534,36 @@ async fn reactions_reach_the_handler_for_the_message_reacted_to() {
     rig.settle().await;
     assert_eq!(rig.sent().len(), 7);
 }
+
+#[tokio::test]
+async fn a_flow_keeps_its_question_when_a_message_does_not_answer_it() {
+    let bot = r#"
+        bot "fluxo" {
+            account "principal"
+            listen { dm; answers reply }
+            flow {
+                ask "Nome?" into="nome"
+                reply "Oi {{nome}}"
+            }
+        }
+    "#;
+    let mut rig = rig("rt_flow_waits", &[bot], Options::default()).await;
+    rig.dm("111@lid", "começa");
+    assert_eq!(rig.texts(1).await, ["Nome?"]);
+    // Not a reply to the question: it neither answers nor restarts.
+    rig.dm("111@lid", "conversa paralela");
+    rig.settle().await;
+    assert_eq!(rig.sent().len(), 1);
+    rig.say("111@lid", "111@lid", "Ana", |m| {
+        m.quote = Some(pb::QuoteContext {
+            quoted: Some(pb::MessageKey {
+                chat: jid("111@lid"),
+                id: "OUT1".into(),
+                from_me: true,
+                participant: None,
+            }),
+            participant: None,
+        });
+    });
+    assert_eq!(rig.texts(2).await, ["Nome?", "Oi Ana"]);
+}
