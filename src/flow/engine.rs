@@ -172,11 +172,24 @@ pub fn command_vars(bot: &Bot, text: &str) -> Option<BTreeMap<String, Value>> {
     };
     let rest = text.trim_start().strip_prefix(commands.prefix.as_str())?;
     let (name, args) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
-    let fields: Record = [
+    let mut fields: Record = [
         ("name".to_owned(), name.to_owned()),
         ("args".to_owned(), args.trim().to_owned()),
     ]
     .into();
+    // `word.N` is the Nth word of the arguments, `after.N` what follows it.
+    let mut remaining = args.trim();
+    for n in 1.. {
+        if remaining.is_empty() {
+            break;
+        }
+        let (word, after) = remaining
+            .split_once(char::is_whitespace)
+            .unwrap_or((remaining, ""));
+        remaining = after.trim();
+        fields.insert(format!("word.{n}"), word.to_owned());
+        fields.insert(format!("after.{n}"), remaining.to_owned());
+    }
     Some([("command".to_owned(), Value::Record(fields))].into())
 }
 

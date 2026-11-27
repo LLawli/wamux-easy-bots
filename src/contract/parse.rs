@@ -1876,7 +1876,16 @@ fn check_path(path: &Path, scope: &VarScope) -> Result<(), String> {
         if !scope.command {
             return Err(format!("`{{{{{path}}}}}` only exists inside a `command`"));
         }
-        return check_field(path, root, &field, COMMAND_FIELDS);
+        // `word.N` and `after.N`: the Nth word of the arguments, and the
+        // text after it.
+        if let Some((part, n)) = field.split_once('.')
+            && matches!(part, "word" | "after")
+            && n.parse::<u32>().is_ok_and(|n| n > 0)
+        {
+            return Ok(());
+        }
+        return check_field(path, root, &field, COMMAND_FIELDS)
+            .map_err(|e| format!("{e}, `word.N` or `after.N` (N from 1)"));
     }
     if let Some((_, fields)) = BASE_ROOTS.iter().find(|(r, _)| *r == root) {
         return check_field(path, root, &field, fields);

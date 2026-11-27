@@ -198,7 +198,10 @@ The first word after the prefix picks the command, ignoring case (phone
 keyboards capitalize the first letter, so `!Cadastro` is `!cadastro`).
 Inside a command, `{{command.args}}` is the rest of the message, and
 `{{command.name}}` the command as written: `!anota comprar pão` gives
-`anota` and `comprar pão`. Both keep their value for the whole run, after an
+`anota` and `comprar pão`. `{{command.word.N}}` is the Nth word of the
+arguments and `{{command.after.N}}` the text after it, so `!add 2 comprar
+leite` gives `word.1` = `2` and `after.1` = `comprar leite`; a word that is not
+there is empty. All of them keep their value for the whole run, after an
 `ask` too. `{{message.text}}` is the whole message, prefix and command
 included. `unknown` decides what an
 unrecognized command gets; a message without the prefix is ignored, unless it
@@ -434,7 +437,7 @@ Any string may contain `{{path}}`, replaced when the action runs. To write
 | `presence.jid`, `presence.online`, `presence.state` | On `presence` |
 | `receipt.type`, `receipt.message-ids` | On `receipt` |
 | `call.from`, `call.action` | On `call` |
-| `command.name`, `command.args` | Inside a `command`: the command as written and the text after it |
+| `command.name`, `command.args`, `command.word.N`, `command.after.N` | Inside a `command`: the command as written, the text after it, its Nth word, and the text after that word |
 | `bot.name`, `bot.account` | The bot itself |
 | `<var>`, `<var>.<field>`, `<var>.count` | Flow variables, records and lists |
 

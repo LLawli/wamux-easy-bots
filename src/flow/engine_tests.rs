@@ -673,3 +673,21 @@ async fn map_looks_a_value_up() {
         Outcome::Failed("`map` into `n`: `onze` matches no case".into())
     );
 }
+
+#[test]
+fn command_words_split_the_arguments() {
+    use super::command_vars;
+    let source = "bot \"t\" { account \"a\"; listen { dm }; commands prefix=\"nc4/\" { command \"add\" { stop } } }";
+    let bot = parse(source).unwrap();
+    let vars = command_vars(&bot, "nc4/add  2   comprar leite ").unwrap();
+    let get = |path: &str| {
+        vars["command"]
+            .get(&path.split('.').map(str::to_owned).collect::<Vec<_>>())
+            .map(|v| v.render())
+    };
+    assert_eq!(get("word.1").as_deref(), Some("2"));
+    assert_eq!(get("after.1").as_deref(), Some("comprar leite"));
+    assert_eq!(get("word.3").as_deref(), Some("leite"));
+    assert_eq!(get("after.3").as_deref(), Some(""));
+    assert_eq!(get("word.4"), None);
+}

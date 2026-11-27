@@ -574,3 +574,16 @@ fn map_tables() {
         "expected `\"oito\" \"<result>\"`",
     );
 }
+
+#[test]
+fn command_words_are_known_paths() {
+    ok(&command("reply \"{{command.word.1}} {{command.after.2}}\""));
+    has_error(
+        &command("reply \"{{command.word.0}}\""),
+        "`word.N` or `after.N`",
+    );
+    has_error(
+        &command("reply \"{{command.palavra.1}}\""),
+        "`word.N` or `after.N`",
+    );
+}

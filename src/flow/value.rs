@@ -44,8 +44,10 @@ impl Value {
         match self {
             Self::List(items) if first == "count" => Self::Text(items.len().to_string()).get(rest),
             Self::List(items) => items.get(first.parse::<usize>().ok()?)?.get(rest),
-            Self::Record(fields) if rest.is_empty() => fields.get(first).cloned().map(Self::Text),
-            Self::Text(_) | Self::Record(_) => None,
+            // A record's field names have no dots, except the built-in
+            // `command.word.N`, so the rest of the path is one field name.
+            Self::Record(record) => record.get(&fields.join(".")).cloned().map(Self::Text),
+            Self::Text(_) => None,
         }
     }
 
