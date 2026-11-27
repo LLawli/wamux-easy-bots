@@ -273,6 +273,12 @@ pub enum Action {
         limit: u32,
         body: Block,
     },
+    /// `try { ... }` and its `catch { ... }`: an action in `body` that
+    /// fails runs `catch` (with `{{error.message}}`) instead of ending the run.
+    Try {
+        body: Block,
+        catch: Option<Block>,
+    },
     For {
         var: String,
         source: ForSource,

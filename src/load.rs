@@ -145,6 +145,12 @@ fn block_scripts<'a>(block: &'a [Action], out: &mut Vec<&'a [Template]>) {
                 block_scripts(body, out);
             }
             Action::For { body, .. } => block_scripts(body, out),
+            Action::Try { body, catch } => {
+                block_scripts(body, out);
+                if let Some(catch) = catch {
+                    block_scripts(catch, out);
+                }
+            }
             _ => {}
         }
     }

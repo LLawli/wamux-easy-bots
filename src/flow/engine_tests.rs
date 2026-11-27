@@ -715,3 +715,62 @@ async fn map_when_lines_compare_in_file_order() {
         );
     }
 }
+
+#[tokio::test]
+async fn try_catches_a_failure_and_goes_on() {
+    let guarded = bot(
+        "try {\n run \"./x.sh\"\n reply \"não chega\"\n}\ncatch { reply \"falhou: {{error.message}}\" }\nreply \"depois\"",
+    );
+    let mut fx = Fake::default();
+    fx.script(Some(2), "");
+    let (_, outcome) = run(&guarded, &mut fx).await;
+    assert_eq!(outcome, Outcome::Done);
+    assert_eq!(
+        fx.texts(),
+        [
+            "falhou: `./x.sh` exited with status 2: falhou aqui",
+            "depois"
+        ]
+    );
+
+    let swallowed = bot("try { update \"s\" key=\"nada\" { field \"a\" \"b\" } }\nreply \"segue\"");
+    let mut fx = Fake::default();
+    run(&swallowed, &mut fx).await;
+    assert_eq!(fx.texts(), ["segue"]);
+}
+
+#[tokio::test]
+async fn the_innermost_try_catches() {
+    let nested = bot(
+        "try {\n try { run \"./x.sh\" }\n catch { reply \"dentro\" }\n reply \"meio\"\n}\ncatch { reply \"fora\" }",
+    );
+    let mut fx = Fake::default();
+    fx.script(Some(1), "");
+    run(&nested, &mut fx).await;
+    assert_eq!(fx.texts(), ["dentro", "meio"]);
+}
+
+#[tokio::test]
+async fn a_try_holds_across_an_ask() {
+    let waiting = bot(
+        "try {\n ask \"Quanto?\" into=\"v\"\n add \"total\" \"{{v}}\"\n}\ncatch { reply \"{{error.message}}\" }",
+    );
+    let mut fx = Fake::default();
+    let (cursor, _) = run(&waiting, &mut fx).await;
+    let mut cursor: crate::flow::Cursor =
+        serde_json::from_str(&serde_json::to_string(&cursor).unwrap()).unwrap();
+    let outcome = answer(&waiting, &mut cursor, "muito", &mut fx).await;
+    assert_eq!(outcome, Outcome::Done);
+    assert_eq!(fx.texts(), ["Quanto?", "`muito` is not a number"]);
+}
+
+#[tokio::test]
+async fn a_while_past_its_limit_inside_try_is_caught() {
+    let looping = bot(
+        "set \"x\" \"a\"\ntry { while \"{{x}}\" equals=\"a\" limit=2 { set \"y\" \"b\" } }\ncatch { reply \"{{error.message}}\" }",
+    );
+    let mut fx = Fake::default();
+    let (_, outcome) = run(&looping, &mut fx).await;
+    assert_eq!(outcome, Outcome::Done);
+    assert_eq!(fx.texts(), ["`while` stopped after 2 turns"]);
+}

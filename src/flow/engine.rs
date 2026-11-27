@@ -65,6 +65,8 @@ struct Step {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 enum FrameKind {
     Block,
+    /// The body of a `try`: a failure inside unwinds to here.
+    Try,
     While {
         turns: u32,
     },
@@ -295,13 +297,17 @@ impl<E: Effects> Run<'_, E> {
             let block = resolve(bot, cur.root, &frame.path).ok_or(CHANGED)?;
             let Some(action) = block.get(frame.index) else {
                 let finished = cur.frames.pop().ok_or(CHANGED)?;
-                self.finish(finished, cur).await?;
+                if let Err(reason) = self.finish(finished, cur).await {
+                    catch(bot, cur, reason)?;
+                }
                 continue;
             };
             let at = (frame.path.clone(), frame.index);
             frame.index += 1;
-            if self.act(action, at, cur).await? {
-                return Ok(Outcome::Waiting);
+            match self.act(action, at, cur).await {
+                Ok(true) => return Ok(Outcome::Waiting),
+                Ok(false) => {}
+                Err(reason) => catch(bot, cur, reason)?,
             }
         }
     }
@@ -309,7 +315,7 @@ impl<E: Effects> Run<'_, E> {
     /// The end of a block: a loop decides whether to go around again.
     async fn finish(&mut self, frame: Frame, cur: &mut Cursor) -> Result<(), String> {
         match frame.kind {
-            FrameKind::Block => Ok(()),
+            FrameKind::Block | FrameKind::Try => Ok(()),
             FrameKind::While { turns } => {
                 let (last, parent) = frame.path.split_last().ok_or(CHANGED)?;
                 let Some(Action::While {
@@ -426,6 +432,11 @@ impl<E: Effects> Run<'_, E> {
                 return Ok(true);
             }
             Action::Stop => cur.frames.clear(),
+            Action::Try { .. } => cur.frames.push(Frame {
+                path: child(Sub::Body),
+                index: 0,
+                kind: FrameKind::Try,
+            }),
             other => self.effect(other, cur).await?,
         }
         Ok(false)
@@ -564,16 +575,7 @@ impl<E: Effects> Run<'_, E> {
                 cur.vars.insert(into.clone(), list);
             }
             Action::Update { store, key, fields } => {
-                let fields: Record = fields
-                    .iter()
-                    .map(|(name, value)| (name.clone(), self.render(value, &cur.vars)))
-                    .collect();
-                let key = record_key("update", store, key, self.render(key, &cur.vars))?;
-                if !self.fx.store_update(store, &key, fields).await? {
-                    return Err(format!(
-                        "`update` in store `{store}`: no record under key `{key}`"
-                    ));
-                }
+                self.update(store, key, fields, &cur.vars).await?;
             }
             Action::Delete { store, key } => {
                 let key = record_key("delete", store, key, self.render(key, &cur.vars))?;
@@ -582,6 +584,7 @@ impl<E: Effects> Run<'_, E> {
             Action::Run { script, into } => self.run_script(script, into.as_deref(), cur).await?,
             // Control flow and waiting are handled by `act`.
             Action::If { .. }
+            | Action::Try { .. }
             | Action::While { .. }
             | Action::For { .. }
             | Action::Ask { .. }
@@ -662,6 +665,28 @@ impl<E: Effects> Run<'_, E> {
             }
         }
         Ok(None)
+    }
+
+    /// `update`: merges fields into an existing record; no record fails.
+    async fn update(
+        &mut self,
+        store: &str,
+        key: &Template,
+        fields: &[(String, Template)],
+        vars: &BTreeMap<String, Value>,
+    ) -> Result<(), String> {
+        let fields: Record = fields
+            .iter()
+            .map(|(name, value)| (name.clone(), self.render(value, vars)))
+            .collect();
+        let key = record_key("update", store, key, self.render(key, vars))?;
+        if self.fx.store_update(store, &key, fields).await? {
+            Ok(())
+        } else {
+            Err(format!(
+                "`update` in store `{store}`: no record under key `{key}`"
+            ))
+        }
     }
 
     async fn run_script(
@@ -928,6 +953,33 @@ fn root_block(bot: &Bot, root: Root) -> Option<&Block> {
     }
 }
 
+/// A failure: unwinds to the innermost `try` around it and runs its `catch`
+/// with `{{error.message}}`, or goes on after the `try` when it has none. With
+/// no `try` around, the run fails.
+fn catch(bot: &Bot, cur: &mut Cursor, reason: String) -> Result<(), String> {
+    let Some(at) = cur.frames.iter().rposition(|f| f.kind == FrameKind::Try) else {
+        return Err(reason);
+    };
+    let body = cur.frames[at].path.clone();
+    cur.frames.truncate(at);
+    let (step, parent) = body.split_last().ok_or(CHANGED)?;
+    let has_catch = matches!(
+        resolve(bot, cur.root, parent).and_then(|b| b.get(step.action)),
+        Some(Action::Try { catch: Some(_), .. })
+    );
+    if has_catch {
+        let mut path = parent.to_vec();
+        path.push(Step {
+            action: step.action,
+            sub: Sub::Else,
+        });
+        cur.frames.push(Frame::block(path));
+        let error: Record = [("message".to_owned(), reason)].into();
+        cur.vars.insert("error".to_owned(), Value::Record(error));
+    }
+    Ok(())
+}
+
 fn resolve<'b>(bot: &'b Bot, root: Root, path: &[Step]) -> Option<&'b Block> {
     let mut block = root_block(bot, root)?;
     for step in path {
@@ -940,7 +992,16 @@ fn resolve<'b>(bot: &'b Bot, root: Root, path: &[Step]) -> Option<&'b Block> {
                 },
                 Sub::Else,
             ) => otherwise,
-            (Action::While { body, .. } | Action::For { body, .. }, Sub::Body) => body,
+            (
+                Action::While { body, .. } | Action::For { body, .. } | Action::Try { body, .. },
+                Sub::Body,
+            ) => body,
+            (
+                Action::Try {
+                    catch: Some(catch), ..
+                },
+                Sub::Else,
+            ) => catch,
             _ => return None,
         };
     }

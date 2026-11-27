@@ -310,6 +310,7 @@ entry in the event table of the code, its template variables, and a line here.
 | `delete "<store>" key="<key>"` | Removes a record. |
 | `run "<program>" "<arg>" ... [into="<var>"] [output="text"] [timeout="<dur>"]` | Runs a script. With `into`, its stdout (spaces and newlines at either end removed) goes to a variable; without it, its output is sent. |
 | `stop` | Ends the run and releases the position in the flow. |
+| `try { ... }` `catch { ... }` | Runs `catch` when an action inside `try` fails. See [Errors](#errors-try-and-catch). |
 | `if`, `else-if`, `else`, `while`, `for` | See [Control flow](#control-flow). |
 
 Messages a run sends are delivered in order: each one is sent only after the
@@ -444,6 +445,30 @@ while none {
     then { ask "Valor inválido. Quanto?" into="valor" }
 }
 ```
+
+### Errors: `try` and `catch`
+
+An action that fails (a script that exits non-zero, an `update` of a key
+with no record, a send WhatsApp refuses, a `while` past its limit, a `map`
+with no match) ends the run. Inside `try`, it runs the `catch` that follows
+instead, with the reason in `{{error.message}}`, and the flow goes on after
+it:
+
+```kdl
+try {
+    run "./cobrar.sh" "{{sender.lid}}"
+    reply "Pago."
+}
+catch {
+    reply "Não consegui cobrar: {{error.message}}"
+}
+reply "Obrigado!"
+```
+
+`catch` must follow its `try` directly. A `try` without `catch` ignores the
+failure and goes on. Tries nest: the innermost one around the failure
+catches it. A `try` holds across an `ask`, like a loop. `{{error.message}}`
+exists only after a `catch` begins.
 
 ## Templates
 

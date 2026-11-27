@@ -49,6 +49,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `update "<store>" key="..." { field ... }` changes some fields of a record
   and keeps the rest; `save` replaces the whole record.
 - `add "<var>" <number>`: counters and sums in a bot file, without a script.
+- `try { ... } catch { ... }`: an action that fails runs `catch`, with
+  `{{error.message}}`, instead of ending the run.
 - `{{command.word.N}}` and `{{command.after.N}}` split a command's arguments
   (`!add 2 comprar leite`: `2` and `comprar leite`) without a script.
 - `{{command.args}}` and `{{command.name}}`: the text after a command and

@@ -72,8 +72,8 @@ const BOT_CHILDREN: &[&str] = &[
 ];
 const LISTEN_CHILDREN: &[&str] = &["group", "groups", "contact", "dm", "answers"];
 const ACTIONS: &[&str] = &[
-    "reply", "send", "react", "ask", "poll", "set", "add", "map", "save", "update", "search",
-    "delete", "run", "stop", "if", "else-if", "else", "while", "for",
+    "reply", "send", "react", "ask", "poll", "try", "catch", "set", "add", "map", "save", "update",
+    "search", "delete", "run", "stop", "if", "else-if", "else", "while", "for",
 ];
 const COMBINATORS: &[&str] = &["all", "any", "none"];
 const CONDITION_USAGE: &str = "a condition is `\"<value>\" <operator>=\"<operand>\"`, \
@@ -765,6 +765,8 @@ impl Parser {
         let mut out: Block = Vec::new();
         // Whether `else-if`/`else` may attach to the last action.
         let mut chain_open = false;
+        // Whether `catch` may attach to the last action.
+        let mut try_open = false;
         for node in nodes_of(doc) {
             match name(node) {
                 "if" => {
@@ -774,6 +776,31 @@ impl Parser {
                         otherwise: None,
                     });
                     chain_open = true;
+                    try_open = false;
+                }
+                "try" => {
+                    let e = self.entries(node, Some(&[]));
+                    self.expect_args(node, &e, 0, "try { ... }");
+                    let body = self
+                        .children(node, "try { ... }")
+                        .map_or_else(Vec::new, |c| self.block(Some(c), scope));
+                    out.push(Action::Try { body, catch: None });
+                    try_open = true;
+                    chain_open = false;
+                }
+                "catch" => {
+                    let e = self.entries(node, Some(&[]));
+                    self.expect_args(node, &e, 0, "catch { ... }");
+                    // `{{error.message}}` exists from here on.
+                    scope.vars.insert("error".to_owned());
+                    let body = self
+                        .children(node, "catch { ... }")
+                        .map(|c| self.block(Some(c), scope));
+                    match (try_open, out.last_mut()) {
+                        (true, Some(Action::Try { catch, .. })) => *catch = body,
+                        _ => self.err(node_span(node), "`catch` must come right after a `try`"),
+                    }
+                    try_open = false;
                 }
                 "else-if" => {
                     let (guarded, _) = self.guarded(node, scope, &[]);
@@ -802,6 +829,7 @@ impl Parser {
                 }
                 _ => {
                     chain_open = false;
+                    try_open = false;
                     if let Some(action) = self.action(node, scope) {
                         out.push(action);
                     }
@@ -1921,6 +1949,9 @@ fn combine(kind: &str, conditions: Vec<Condition>) -> Condition {
 fn check_path(path: &Path, scope: &VarScope) -> Result<(), String> {
     let root = path.root();
     let field = path.segments[1..].join(".");
+    if root == "error" && scope.vars.contains("error") {
+        return check_field(path, root, &field, &["message"]);
+    }
     if root == "command" {
         if !scope.command {
             return Err(format!("`{{{{{path}}}}}` only exists inside a `command`"));
@@ -1989,6 +2020,7 @@ fn is_name(s: &str) -> bool {
 
 fn is_reserved(var: &str) -> bool {
     var == "command"
+        || var == "error"
         || BASE_ROOTS.iter().any(|(r, _)| *r == var)
         || EVENT_ROOTS.iter().any(|(r, _, _)| *r == var)
 }

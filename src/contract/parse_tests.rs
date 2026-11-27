@@ -603,3 +603,20 @@ fn map_when_lines() {
     );
     has_error(&command("map \"n\" \"x\" { when \"y\" }"), "one operator");
 }
+
+#[test]
+fn try_and_catch() {
+    ok(&command(
+        "try { stop }\ncatch { reply \"{{error.message}}\" }",
+    ));
+    ok(&command("try { stop }"));
+    has_error(
+        &command("stop\ncatch { stop }"),
+        "`catch` must come right after a `try`",
+    );
+    has_error(
+        &command("reply \"{{error.message}}\""),
+        "`error` is used before",
+    );
+    has_error(&command("set \"error\" \"x\""), "built-in name");
+}
