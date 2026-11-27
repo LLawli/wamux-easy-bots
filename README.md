@@ -12,7 +12,8 @@ without much technical background.
 ## Install
 
 It needs [wamux](https://github.com/LLawli/wamux) 0.2.2 or later, running on
-the same machine, and Rust (the version in `rust-toolchain.toml`):
+the same machine, and Rust (the version in `rust-toolchain.toml`). Bots that
+make stickers also need ffmpeg (most distributions ship it with WebP support):
 
 ```sh
 cargo install --locked --git https://github.com/LLawli/wamux-easy-bots

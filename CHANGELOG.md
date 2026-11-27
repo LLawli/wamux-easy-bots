@@ -49,6 +49,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `update "<store>" key="..." { field ... }` changes some fields of a record
   and keeps the rest; `save` replaces the whole record.
 - `add "<var>" <number>`: counters and sums in a bot file, without a script.
+- `sticker`: makes a sticker of the image or video sent with the command, or
+  of the one it replies to (still or animated, through ffmpeg) and sends it.
 - `{{message.media.kind}}` (`image`, `video`, `audio`, `document`,
   `sticker`), `{{message.quoted.sender}}` and `{{message.quoted.media.kind}}`
   tell what a message carries and what it replies to.

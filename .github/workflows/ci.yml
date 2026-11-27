@@ -30,6 +30,8 @@ jobs:
       # Node (npm audit), cargo-deny, shellcheck and actionlint, at the
       # versions in mise.toml.
       - uses: jdx/mise-action@b44d12e7d0d8ee7461bb893e1b1993500433185b # v5.2.7
+      # The sticker tests convert media with ffmpeg (and its WebP encoders).
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       # The same script as a local run: the gates are defined in one place.
       - run: scripts/ci.sh
 

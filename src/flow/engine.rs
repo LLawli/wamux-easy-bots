@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use crate::contract::Bot;
 use crate::contract::model::{
     Action, AnswerMode, Block, CompareOp, Condition, DEFAULT_SCRIPT_TIMEOUT, EventKind, ForSource,
-    Handler, MapCase, Output, ReactionTarget, Script, Unknown, Where,
+    Handler, MapCase, MediaSource, Output, ReactionTarget, Script, Unknown, Where,
 };
 use crate::contract::template::{Part, Path, Template};
 
@@ -527,6 +527,7 @@ impl<E: Effects> Run<'_, E> {
                 };
                 self.fx.send(out).await?;
             }
+            Action::Sticker { from, name } => self.sticker(*from, name.clone()).await?,
             Action::Set { var, value } => {
                 let value = Value::Text(self.render(value, &cur.vars));
                 cur.vars.insert(var.clone(), value);
@@ -665,6 +666,22 @@ impl<E: Effects> Run<'_, E> {
             }
         }
         Ok(None)
+    }
+
+    /// `sticker`: sends the media as a sticker, quoting the message.
+    async fn sticker(&mut self, from: MediaSource, name: Option<String>) -> Result<(), String> {
+        let media = self
+            .ctx
+            .media_from(from)
+            .map_err(|why| format!("`sticker`: {why}"))?;
+        let out = Outgoing {
+            body: OutBody::Sticker(Box::new(media.clone())),
+            quote: true,
+            to: None,
+            ordered: true,
+            name,
+        };
+        self.fx.send(out).await.map(|_| ())
     }
 
     /// `update`: merges fields into an existing record; no record fails.

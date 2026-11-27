@@ -299,6 +299,7 @@ entry in the event table of the code, its template variables, and a line here.
 | `reply "<text>" [name="<name>"]` | Sends to the conversation, quoting the message that started the run. `name` is for [reactions](#reactions). |
 | `send "<text>" [to="<jid>"] [name="<name>"]` | Sends without quoting, to the conversation or to `to`. |
 | `react "<emoji>"` | Reacts to the message that started the run. |
+| `sticker` | Sends a sticker made of the message's image or video, or of the one it replies to. See [Stickers](#stickers). |
 | `ask "<text>" into="<var>" [answer=...] [timeout="<dur>"]` | Sends the question and waits for the person's answer, the whole text of their message. |
 | `poll "<question>" into="<var>" [multiple=#true] { option "<text>" ... }` | Sends a poll and waits for this person's vote: the option chosen, or the list of them with `multiple`. Taking a vote back keeps it waiting. |
 | `set "<var>" "<value>"` | Sets a flow variable. `set "x" ""` empties it. |
@@ -445,6 +446,29 @@ while none {
     then { ask "Valor inválido. Quanto?" into="valor" }
 }
 ```
+
+### Stickers
+
+`sticker` turns the image or video sent with the command, or the one the
+command replies to, into a sticker and sends it as an answer:
+
+```kdl
+command "figurinha" {
+    try { sticker }
+    catch { reply "Mande ou responda uma imagem ou vídeo: {{error.message}}" }
+}
+```
+
+A photo becomes a still sticker; a video or GIF becomes an animated one from
+its first 6 seconds; a sticker is sent again as it is. The picture is fitted
+in 512×512 with a transparent border, and the quality is lowered until the
+file fits WhatsApp's limits (100 KB still, 500 KB animated). `from="message"`
+or `from="quoted"` takes only one of the two. Audio and documents that are not
+images or videos fail, and so does a message with no media: wrap it in `try`
+to answer the person. `name=` names the sent sticker, like `reply`.
+
+It needs [ffmpeg](https://ffmpeg.org) with WebP support on the machine;
+`check` warns when a bot makes stickers and ffmpeg is missing.
 
 ### Errors: `try` and `catch`
 

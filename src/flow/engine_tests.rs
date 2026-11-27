@@ -774,3 +774,58 @@ async fn a_while_past_its_limit_inside_try_is_caught() {
     assert_eq!(outcome, Outcome::Done);
     assert_eq!(fx.texts(), ["`while` stopped after 2 turns"]);
 }
+
+fn photo() -> crate::event::Media {
+    crate::event::Media {
+        kind: crate::event::MediaKind::Image,
+        mime: "image/jpeg".into(),
+        direct_path: "/v/photo".into(),
+        media_key: vec![1],
+        file_enc_sha256: vec![],
+        file_sha256: vec![],
+        file_length: 10,
+        seconds: 0,
+        animated: false,
+    }
+}
+
+#[tokio::test]
+async fn sticker_takes_the_message_media_else_the_quoted_one() {
+    let make = bot("sticker name=\"fig\"");
+    let mut with_own = ctx("!c");
+    with_own.media = Some(photo());
+    let mut fx = Fake::default();
+    start(&make, Root::Command(0), &with_own, &mut fx).await;
+    assert!(matches!(&fx.sent[0].body, OutBody::Sticker(m) if m.direct_path == "/v/photo"));
+    assert_eq!(
+        (fx.sent[0].quote, fx.sent[0].name.as_deref()),
+        (true, Some("fig"))
+    );
+
+    let mut replying = ctx("!c");
+    let mut other = photo();
+    other.direct_path = "/v/quoted".into();
+    replying.quoted_media = Some(other);
+    let mut fx = Fake::default();
+    start(&make, Root::Command(0), &replying, &mut fx).await;
+    assert!(matches!(&fx.sent[0].body, OutBody::Sticker(m) if m.direct_path == "/v/quoted"));
+
+    let only_own = bot("sticker from=\"message\"");
+    let mut fx = Fake::default();
+    let (_, outcome) = start(&only_own, Root::Command(0), &replying, &mut fx).await;
+    assert!(
+        matches!(outcome, Outcome::Failed(ref e) if e.contains("the message has no image or video")),
+        "{outcome:?}"
+    );
+}
+
+#[tokio::test]
+async fn sticker_without_media_is_caught() {
+    let make = bot("try { sticker }\ncatch { reply \"{{error.message}}\" }");
+    let mut fx = Fake::default();
+    run(&make, &mut fx).await;
+    assert_eq!(
+        fx.texts(),
+        ["`sticker`: the message has no image or video, and does not reply to one"]
+    );
+}

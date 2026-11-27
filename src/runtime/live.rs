@@ -9,6 +9,7 @@ use crate::flow::{Context, Effects, OutBody, Outgoing, Record, ScriptCall, Scrip
 use crate::relay::Relay;
 use crate::router::Router;
 use crate::script;
+use crate::sticker;
 use crate::store::{SavedPoll, Store, StoreError};
 
 use super::acks::{ACK_TIMEOUT, Acks};
@@ -91,6 +92,18 @@ impl Live<'_> {
                 self.blocking(move |s, _| s.save_poll(&saved, now_ms()))
                     .await?;
                 poll.key
+            }
+            OutBody::Sticker(media) => {
+                let plan = sticker::plan(&media)?;
+                let bytes = relay
+                    .download_media(self.account, &media, sticker::MAX_INPUT)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let made = sticker::make(bytes, plan).await?;
+                relay
+                    .send_sticker(self.account, &to, made.webp, quote)
+                    .await
+                    .map_err(|e| e.to_string())?
             }
         };
         self.shared

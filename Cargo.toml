@@ -21,7 +21,7 @@ tracing = "0.1"
 # The command line (src/main.rs) and its log output.
 clap = { version = "4.5", features = ["derive", "env"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "process", "io-util", "signal"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "process", "io-util", "signal", "fs"] }
 tokio-stream = "0.1"
 # A position in a flow is saved between messages (src/flow), and scripts
 # exchange JSON with the bots (docs/contract.md, "Scripts").

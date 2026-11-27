@@ -567,3 +567,100 @@ async fn a_flow_keeps_its_question_when_a_message_does_not_answer_it() {
     });
     assert_eq!(rig.texts(2).await, ["Nome?", "Oi Ana"]);
 }
+
+/// A JPEG made by ffmpeg, as a person's photo would arrive.
+fn jpeg() -> Vec<u8> {
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("rt_sticker_photo.jpg");
+    let status = std::process::Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=800x600",
+            "-frames:v",
+            "1",
+        ])
+        .arg(&path)
+        .status()
+        .expect("ffmpeg is needed for this test");
+    assert!(status.success());
+    std::fs::read(&path).unwrap()
+}
+
+#[tokio::test]
+async fn a_reply_to_a_photo_becomes_a_sticker() {
+    use prost::Message as _;
+    use waproto::whatsapp as wa;
+    let bot = r#"
+        bot "fig" {
+            account "principal"
+            listen { dm }
+            commands prefix="!" {
+                command "fig" {
+                    try { sticker }
+                    catch { reply "Não deu: {{error.message}}" }
+                }
+            }
+        }
+    "#;
+    let photo = jpeg();
+    let mut rig = rig_with("rt_sticker", &[bot], Options::default(), |fake| {
+        fake.serve_media(photo.clone());
+    })
+    .await;
+    let reply = wa::Message {
+        extended_text_message: Some(Box::new(wa::message::ExtendedTextMessage {
+            text: Some("!fig".into()),
+            context_info: Some(Box::new(wa::ContextInfo {
+                quoted_message: Some(Box::new(wa::Message {
+                    image_message: Some(Box::new(wa::message::ImageMessage {
+                        mimetype: Some("image/jpeg".into()),
+                        direct_path: Some("/v/foto".into()),
+                        media_key: Some(vec![5; 32]),
+                        file_length: Some(photo.len() as u64),
+                        ..Default::default()
+                    })),
+                    ..Default::default()
+                })),
+                ..Default::default()
+            })),
+            ..Default::default()
+        })),
+        ..Default::default()
+    };
+    let id = rig.say("111@lid", "111@lid", "!fig", |m| {
+        m.raw_message = reply.encode_to_vec();
+        m.quote = Some(pb::QuoteContext {
+            quoted: Some(pb::MessageKey {
+                chat: jid("111@lid"),
+                id: "FOTO".into(),
+                from_me: false,
+                participant: None,
+            }),
+            participant: jid("111@lid"),
+        });
+    });
+    wait_until(|| !rig.fake.media_sent().is_empty()).await;
+    let downloads: Vec<pb::DownloadMediaRequest> = rig.fake.requests("DownloadMedia");
+    let descriptor = downloads[0].descriptor.clone().unwrap();
+    assert_eq!(descriptor.direct_path, "/v/foto");
+    assert_eq!(descriptor.media_type, pb::MediaType::Image as i32);
+    let headers: Vec<pb::SendMediaHeader> = rig.fake.requests("SendMedia");
+    assert_eq!(headers[0].media_type, pb::MediaType::Sticker as i32);
+    assert_eq!(headers[0].mime_type, "image/webp");
+    let quoted = headers[0].quote.clone().and_then(|q| q.quoted).unwrap();
+    assert_eq!(quoted.id, id, "the sticker answers the command");
+    let webp = &rig.fake.media_sent()[0];
+    assert_eq!((&webp[..4], &webp[8..12]), (&b"RIFF"[..], &b"WEBP"[..]));
+    assert!(rig.sent().is_empty(), "no error was replied");
+
+    // A command with no media anywhere answers through `catch`.
+    rig.dm("111@lid", "!fig");
+    assert_eq!(
+        rig.texts(1).await,
+        ["Não deu: `sticker`: the message has no image or video, and does not reply to one"]
+    );
+}

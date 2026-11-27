@@ -9,4 +9,5 @@ pub mod relay;
 pub mod router;
 pub mod runtime;
 pub mod script;
+pub mod sticker;
 pub mod store;

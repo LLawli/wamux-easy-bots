@@ -33,10 +33,14 @@ struct State {
     /// server acks on their own.
     auto_send: Option<String>,
     sent: usize,
+    /// What `DownloadMedia` answers with.
+    media: Vec<u8>,
+    /// The bytes of each `SendMedia`, in order.
+    media_sent: Vec<Vec<u8>>,
 }
 
 /// The sends [`FakeRelay::auto_send`] answers.
-const SENDS: [&str; 3] = ["SendText", "SendReaction", "SendPoll"];
+const SENDS: [&str; 4] = ["SendText", "SendReaction", "SendPoll", "SendMedia"];
 
 impl State {
     /// A send's answer with the next id (`OUT1`, `OUT2`, ...), and the
@@ -206,12 +210,53 @@ service! {
         get_status_audience "GetStatusAudience" pb::AccountRef => pb::StatusAudienceResponse;
     }
     rest {
-        async fn send_media(&self, _: Request<Streaming<pb::SendMediaChunk>>) -> Result<Response<pb::SendResult>, Status> {
-            Self::refuse("SendMedia")
+        async fn send_media(&self, request: Request<Streaming<pb::SendMediaChunk>>) -> Result<Response<pb::SendResult>, Status> {
+            let mut stream = request.into_inner();
+            let mut header = None;
+            let mut bytes = Vec::new();
+            while let Some(chunk) = stream.message().await? {
+                match chunk.part {
+                    Some(pb::send_media_chunk::Part::Header(h)) => header = Some(h),
+                    Some(pb::send_media_chunk::Part::Chunk(c)) => bytes.extend(c),
+                    None => {}
+                }
+            }
+            let header = header.ok_or_else(|| Status::invalid_argument("no header"))?;
+            self.lock().media_sent.push(bytes);
+            self.unary("SendMedia", header.encode_to_vec())
         }
         async fn post_status_media(&self, _: Request<Streaming<pb::PostStatusMediaChunk>>) -> Result<Response<pb::SendResult>, Status> {
             Self::refuse("PostStatusMedia")
         }
+    }
+}
+
+#[async_trait]
+impl pb::media_service_server::MediaService for Handler {
+    type DownloadMediaStream = FrameStream<pb::MediaChunk>;
+
+    async fn download_media(
+        &self,
+        request: Request<pb::DownloadMediaRequest>,
+    ) -> Result<Response<Self::DownloadMediaStream>, Status> {
+        let mut state = self.lock();
+        state.log.push((
+            "DownloadMedia".to_owned(),
+            request.into_inner().encode_to_vec(),
+        ));
+        let bytes = state.media.clone();
+        let mut frames = vec![Ok(pb::MediaChunk {
+            part: Some(pb::media_chunk::Part::Meta(pb::MediaMeta {
+                mime_type: String::new(),
+                file_length: bytes.len() as u64,
+            })),
+        })];
+        frames.extend(bytes.chunks(4096).map(|c| {
+            Ok(pb::MediaChunk {
+                part: Some(pb::media_chunk::Part::Chunk(c.to_vec())),
+            })
+        }));
+        Ok(Response::new(Box::pin(tokio_stream::iter(frames))))
     }
 }
 
@@ -264,8 +309,9 @@ impl FakeRelay {
                     services.clone(),
                 ))
                 .add_service(pb::contact_service_server::ContactServiceServer::new(
-                    services,
+                    services.clone(),
                 ))
+                .add_service(pb::media_service_server::MediaServiceServer::new(services))
                 .serve_with_incoming(UnixListenerStream::new(listener))
                 .await
                 .expect("the fake relay stopped");
@@ -292,6 +338,16 @@ impl FakeRelay {
     /// Answers every send on `account` with a new id and acks it.
     pub fn auto_send(&self, account: &str) {
         self.handler.lock().auto_send = Some(account.to_owned());
+    }
+
+    /// The file every `DownloadMedia` gets.
+    pub fn serve_media(&self, bytes: Vec<u8>) {
+        self.handler.lock().media = bytes;
+    }
+
+    /// The bytes of each `SendMedia`, in order.
+    pub fn media_sent(&self) -> Vec<Vec<u8>> {
+        self.handler.lock().media_sent.clone()
     }
 
     /// Sends an event to every subscriber, or holds it for the next one.

@@ -8,6 +8,7 @@ use std::time::Duration;
 use std::collections::BTreeMap;
 
 use super::value::{Record, Value};
+use crate::event::Media;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OutBody {
@@ -19,6 +20,8 @@ pub enum OutBody {
         options: Vec<String>,
         multiple: bool,
     },
+    /// A sticker made of this media.
+    Sticker(Box<Media>),
 }
 
 /// Something to send.

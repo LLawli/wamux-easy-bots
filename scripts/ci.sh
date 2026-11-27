@@ -63,12 +63,26 @@ shellcheck_scripts() {
   fi
 }
 
+# The sticker tests convert real images and videos.
+ffmpeg_webp() {
+  ffmpeg -version >/dev/null 2>&1 || { echo "ffmpeg is not installed (the sticker tests need it)" >&2; return 1; }
+  # Read whole first: `grep -q` would close the pipe early and, with
+  # pipefail, ffmpeg's SIGPIPE would fail the gate.
+  local encoders
+  encoders="$(ffmpeg -hide_banner -encoders 2>/dev/null)"
+  grep -q libwebp_anim <<<"$encoders" || {
+    echo "this ffmpeg has no libwebp_anim encoder (the sticker tests need it)" >&2
+    return 1
+  }
+}
+
 workflows() {
   runs actionlint || { missing actionlint; return; }
   actionlint
 }
 
 gate "fmt"        cargo fmt --all --check
+gate "ffmpeg"     ffmpeg_webp
 gate "clippy"     cargo clippy --all-targets --all-features --locked -- -D warnings
 gate "test"       cargo test --all-targets --all-features --locked
 gate "doc"        rustdoc

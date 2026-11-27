@@ -207,6 +207,12 @@ pub enum Action {
         name: Option<String>,
     },
     React(Template),
+    /// Sends a sticker made of the message's image or video, or of the one it
+    /// replies to.
+    Sticker {
+        from: MediaSource,
+        name: Option<String>,
+    },
     Ask {
         question: Template,
         into: String,
@@ -295,6 +301,15 @@ pub const DEFAULT_WHILE_LIMIT: u32 = 100;
 /// literal the file accepts is one the comparison can use.
 pub fn number(text: &str) -> Option<f64> {
     text.trim().replace(',', ".").parse().ok()
+}
+
+/// Whose media a `sticker` is made of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaSource {
+    /// The message's own media, else the quoted message's.
+    Auto,
+    Message,
+    Quoted,
 }
 
 /// One line of a `map`.

@@ -11,8 +11,8 @@ use super::error::ContractError;
 use super::model::{
     Action, AnswerMode, Block, Bot, Command, Commands, CompareOp, Condition,
     DEFAULT_SCRIPT_TIMEOUT, DEFAULT_WHILE_LIMIT, EventHandler, EventKind, Expiry, ForSource,
-    Forward, Handler, Listen, ListenRule, MapCase, Memory, MemoryMode, Output, ReactionTarget,
-    Scope, Script, Store, Trigger, Unknown, Where,
+    Forward, Handler, Listen, ListenRule, MapCase, MediaSource, Memory, MemoryMode, Output,
+    ReactionTarget, Scope, Script, Store, Trigger, Unknown, Where,
 };
 use super::template::{Path, Template};
 
@@ -72,8 +72,8 @@ const BOT_CHILDREN: &[&str] = &[
 ];
 const LISTEN_CHILDREN: &[&str] = &["group", "groups", "contact", "dm", "answers"];
 const ACTIONS: &[&str] = &[
-    "reply", "send", "react", "ask", "poll", "try", "catch", "set", "add", "map", "save", "update",
-    "search", "delete", "run", "stop", "if", "else-if", "else", "while", "for",
+    "reply", "send", "react", "sticker", "ask", "poll", "try", "catch", "set", "add", "map",
+    "save", "update", "search", "delete", "run", "stop", "if", "else-if", "else", "while", "for",
 ];
 const COMBINATORS: &[&str] = &["all", "any", "none"];
 const CONDITION_USAGE: &str = "a condition is `\"<value>\" <operator>=\"<operand>\"`, \
@@ -89,6 +89,10 @@ const ANSWER_MODES: &[(&str, AnswerMode)] = &[
     ("trigger", AnswerMode::Trigger),
     ("reply", AnswerMode::Reply),
     ("any", AnswerMode::Any),
+];
+const MEDIA_SOURCES: &[(&str, MediaSource)] = &[
+    ("message", MediaSource::Message),
+    ("quoted", MediaSource::Quoted),
 ];
 const MEMORY_MODES: &[(&str, MemoryMode)] = &[
     ("per-user", MemoryMode::PerUser),
@@ -856,6 +860,7 @@ impl Parser {
         match name(node) {
             "reply" => self.reply(node, scope),
             "react" => self.text_action(node, scope).map(Action::React),
+            "sticker" => self.sticker(node, scope),
             "send" => self.send(node, scope),
             "ask" => self.ask(node, scope),
             "poll" => self.poll(node, scope),
@@ -901,6 +906,31 @@ impl Parser {
         let text = self.template(e.args[0], scope);
         let name = self.message_name(&e);
         Some(Action::Reply { text: text?, name })
+    }
+
+    fn sticker(&mut self, node: &KdlNode, scope: &VarScope) -> Option<Action> {
+        let e = self.entries(node, Some(&["from", "name"]));
+        self.no_children(node);
+        if !self.expect_args(node, &e, 0, "sticker from=\"message\"|\"quoted\"") {
+            return None;
+        }
+        self.needs_message(node, scope, "sticker");
+        let from = match e.prop("from") {
+            Some(entry) => self.keyword(entry, MEDIA_SOURCES)?,
+            None => MediaSource::Auto,
+        };
+        let name = self.message_name(&e);
+        Some(Action::Sticker { from, name })
+    }
+
+    /// An action that acts on the message being handled: only where one is.
+    fn needs_message(&mut self, node: &KdlNode, scope: &VarScope, action: &str) {
+        if !scope.events.contains(&EventKind::Message) {
+            self.err(
+                node_span(node),
+                format!("`{action}` acts on a message, and this handler gets none"),
+            );
+        }
     }
 
     fn send(&mut self, node: &KdlNode, scope: &mut VarScope) -> Option<Action> {

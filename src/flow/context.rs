@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::contract::model::EventKind;
+use crate::contract::model::{EventKind, MediaSource};
 use crate::event::{Event, EventBody, Media, MessageRef, Sender, is_group};
 use crate::jid;
 
@@ -160,6 +160,19 @@ impl Context {
         self.set(&format!("{at}.kind"), Value::text(kind));
         self.set(&format!("{at}.mime"), Value::text(mime));
         self.set(&format!("{at}.seconds"), Value::text(seconds));
+    }
+
+    /// The media a `sticker` is made of, or why there is none.
+    pub fn media_from(&self, from: MediaSource) -> Result<&Media, &'static str> {
+        let own = self.media.as_ref();
+        let quoted = self.quoted_media.as_ref();
+        match from {
+            MediaSource::Auto => own
+                .or(quoted)
+                .ok_or("the message has no image or video, and does not reply to one"),
+            MediaSource::Message => own.ok_or("the message has no image or video"),
+            MediaSource::Quoted => quoted.ok_or("the message does not reply to an image or video"),
+        }
     }
 
     pub fn builtin(&self, path: &str) -> Option<&Value> {

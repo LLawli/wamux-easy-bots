@@ -81,3 +81,38 @@ fn check_finds_a_script_that_is_not_there() {
         "a bot with an error is not ok: {stdout}"
     );
 }
+
+#[test]
+fn check_warns_when_stickers_have_no_ffmpeg() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cli-sticker");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("bot.kdl"),
+        "bot \"fig\" {\n    account \"a\"\n    listen { dm }\n    commands { command \"fig\" { sticker } }\n}\n",
+    )
+    .unwrap();
+    let empty = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cli-no-programs");
+    std::fs::create_dir_all(&empty).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_wamux-easy-bots"))
+        .args(["check", dir.to_str().unwrap()])
+        .env("PATH", &empty)
+        .output()
+        .unwrap();
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.status.success(), "a warning does not fail: {said}");
+    assert!(
+        said.contains("`sticker` needs ffmpeg, and it is not installed"),
+        "{said}"
+    );
+
+    let (ok, stdout, stderr) = cli(&["check", dir.to_str().unwrap()]);
+    assert!(ok);
+    assert!(
+        !format!("{stdout}{stderr}").contains("ffmpeg"),
+        "with ffmpeg there is no warning"
+    );
+}

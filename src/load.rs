@@ -111,6 +111,15 @@ pub fn script_problems(loaded: &LoadedBot) -> Vec<ScriptProblem> {
         .iter()
         .for_each(|h| block_scripts(&h.body, &mut argvs));
     let mut problems: Vec<ScriptProblem> = Vec::new();
+    if makes_stickers(&loaded.bot) && !crate::sticker::ffmpeg_available() {
+        problems.push(ScriptProblem {
+            error: false,
+            message: format!(
+                "bot `{}`: `sticker` needs ffmpeg, and it is not installed: every sticker will fail",
+                loaded.bot.name
+            ),
+        });
+    }
     for argv in argvs {
         for problem in program_problems(argv, &loaded.dir) {
             let message = format!("bot `{}`: {}", loaded.bot.name, problem.message);
@@ -120,6 +129,28 @@ pub fn script_problems(loaded: &LoadedBot) -> Vec<ScriptProblem> {
         }
     }
     problems
+}
+
+/// Whether any of the bot's handlers has a `sticker`.
+fn makes_stickers(bot: &crate::contract::Bot) -> bool {
+    fn any(block: &[Action]) -> bool {
+        block.iter().any(|action| match action {
+            Action::Sticker { .. } => true,
+            Action::If {
+                branches,
+                otherwise,
+            } => branches.iter().any(|(_, b)| any(b)) || otherwise.as_deref().is_some_and(any),
+            Action::While { body, .. } | Action::For { body, .. } => any(body),
+            Action::Try { body, catch } => any(body) || catch.as_deref().is_some_and(any),
+            _ => false,
+        })
+    }
+    let handler = match &bot.handler {
+        Some(Handler::Commands(c)) => c.commands.iter().any(|c| any(&c.body)),
+        Some(Handler::Flow(block)) => any(block),
+        Some(Handler::Forward(_)) | None => false,
+    };
+    handler || bot.on.iter().any(|h| any(&h.body))
 }
 
 fn block_scripts<'a>(block: &'a [Action], out: &mut Vec<&'a [Template]>) {

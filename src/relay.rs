@@ -12,6 +12,7 @@ use wamux_proto::v1 as pb;
 use wamux_proto::v1::account_service_client::AccountServiceClient;
 use wamux_proto::v1::contact_service_client::ContactServiceClient;
 use wamux_proto::v1::event_service_client::EventServiceClient;
+use wamux_proto::v1::media_service_client::MediaServiceClient;
 use wamux_proto::v1::messaging_service_client::MessagingServiceClient;
 
 use crate::event::{
@@ -34,6 +35,8 @@ pub enum RelayError {
         rpc: &'static str,
         status: Box<tonic::Status>,
     },
+    #[error("{rpc}: the file is larger than {max} bytes")]
+    TooLarge { rpc: &'static str, max: u64 },
     #[error("wamux answered {rpc} without {field}")]
     Incomplete {
         rpc: &'static str,
@@ -170,6 +173,79 @@ impl Relay {
             .map_err(refused("SendText"))?
             .into_inner();
         sent_key("SendText", result.key)
+    }
+
+    /// Downloads and decrypts a media, refusing one larger than `max` bytes.
+    pub async fn download_media(
+        &self,
+        account: &str,
+        media: &Media,
+        max: u64,
+    ) -> Result<Vec<u8>, RelayError> {
+        let request = pb::DownloadMediaRequest {
+            account: Some(account_ref(account)),
+            descriptor: Some(pb::MediaDescriptor {
+                direct_path: media.direct_path.clone(),
+                media_key: media.media_key.clone(),
+                file_enc_sha256: media.file_enc_sha256.clone(),
+                file_sha256: media.file_sha256.clone(),
+                file_length: media.file_length,
+                mime_type: media.mime.clone(),
+                media_type: media_type(media.kind).into(),
+            }),
+        };
+        let mut stream = MediaServiceClient::new(self.channel.clone())
+            .download_media(request)
+            .await
+            .map_err(refused("DownloadMedia"))?
+            .into_inner();
+        let mut bytes = Vec::new();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(refused("DownloadMedia"))?;
+            if let Some(pb::media_chunk::Part::Chunk(data)) = chunk.part {
+                bytes.extend_from_slice(&data);
+                if bytes.len() as u64 > max {
+                    return Err(RelayError::TooLarge {
+                        rpc: "DownloadMedia",
+                        max,
+                    });
+                }
+            }
+        }
+        Ok(bytes)
+    }
+
+    /// Sends a WebP file as a sticker, quoting `quote` when given.
+    pub async fn send_sticker(
+        &self,
+        account: &str,
+        to: &str,
+        webp: Vec<u8>,
+        quote: Option<&MessageRef>,
+    ) -> Result<MessageRef, RelayError> {
+        let header = pb::SendMediaHeader {
+            account: Some(account_ref(account)),
+            to: Some(pb_jid(to)),
+            mime_type: "image/webp".to_owned(),
+            quote: quote.map(|q| pb::QuoteContext {
+                quoted: Some(pb_key(q)),
+                participant: q.participant.as_deref().map(pb_jid),
+            }),
+            media_type: pb::MediaType::Sticker.into(),
+            ..Default::default()
+        };
+        let mut parts = vec![pb::SendMediaChunk {
+            part: Some(pb::send_media_chunk::Part::Header(header)),
+        }];
+        parts.extend(webp.chunks(MEDIA_CHUNK).map(|c| pb::SendMediaChunk {
+            part: Some(pb::send_media_chunk::Part::Chunk(c.to_vec())),
+        }));
+        let result = MessagingServiceClient::new(self.channel.clone())
+            .send_media(tokio_stream::iter(parts))
+            .await
+            .map_err(refused("SendMedia"))?
+            .into_inner();
+        sent_key("SendMedia", result.key)
     }
 
     pub async fn send_reaction(
@@ -313,6 +389,19 @@ impl Relay {
                 }
             })
             .find(|j| !j.is_empty()))
+    }
+}
+
+/// The size of each piece of a file sent to wamux.
+const MEDIA_CHUNK: usize = 64 * 1024;
+
+fn media_type(kind: MediaKind) -> pb::MediaType {
+    match kind {
+        MediaKind::Image => pb::MediaType::Image,
+        MediaKind::Video => pb::MediaType::Video,
+        MediaKind::Audio => pb::MediaType::Audio,
+        MediaKind::Document => pb::MediaType::Document,
+        MediaKind::Sticker => pb::MediaType::Sticker,
     }
 }
 

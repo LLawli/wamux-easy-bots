@@ -9,6 +9,8 @@
   in `mise.toml` and installed with [mise](https://mise.jdx.dev). CI installs
   the same versions from that file. Without shellcheck, `scripts/ci.sh` runs it
   from a Docker image of the same version.
+- **ffmpeg** with the libwebp encoders, from the system's packages: the
+  sticker tests convert real images and videos.
 - **Husky**: pinned exactly in `package.json`, locked in `package-lock.json`.
   Node is a development tool here only; the project has no JavaScript.
 

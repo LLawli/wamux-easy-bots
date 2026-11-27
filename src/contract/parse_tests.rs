@@ -620,3 +620,18 @@ fn try_and_catch() {
     );
     has_error(&command("set \"error\" \"x\""), "built-in name");
 }
+
+#[test]
+fn sticker_lines() {
+    ok(&command("sticker"));
+    ok(&command("sticker from=\"quoted\" name=\"fig\""));
+    has_error(
+        &command("sticker from=\"citada\""),
+        "is not one of: message, quoted",
+    );
+    has_error(&command("sticker \"x\""), "sticker from=");
+    has_error(
+        &bot("on \"presence\" { sticker }\ncommands { command \"c\" { stop } }"),
+        "`sticker` acts on a message",
+    );
+}
