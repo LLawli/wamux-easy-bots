@@ -19,6 +19,17 @@ pub fn user(jid: &str) -> &str {
     user.split_once(':').map_or(user, |(u, _)| u)
 }
 
+/// A person as a jid: a jid without its device, or a phone number written
+/// any way (`+55 61 99999-0000`) as a phone jid.
+pub fn person(written: &str) -> String {
+    let written = written.trim();
+    if written.contains('@') {
+        return bare(written);
+    }
+    let digits: String = written.chars().filter(char::is_ascii_digit).collect();
+    format!("{digits}@s.whatsapp.net")
+}
+
 pub fn is_phone(jid: &str) -> bool {
     jid.ends_with("@s.whatsapp.net")
 }
@@ -40,6 +51,15 @@ pub fn names(written: &str, jid: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_person_is_a_jid_or_a_number() {
+        assert_eq!(person("123:4@lid"), "123@lid");
+        assert_eq!(
+            person(" +55 61 99999-0000 "),
+            "5561999990000@s.whatsapp.net"
+        );
+    }
 
     #[test]
     fn bare_drops_the_device() {

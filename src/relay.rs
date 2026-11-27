@@ -12,6 +12,7 @@ use wamux_proto::v1 as pb;
 use wamux_proto::v1::account_service_client::AccountServiceClient;
 use wamux_proto::v1::contact_service_client::ContactServiceClient;
 use wamux_proto::v1::event_service_client::EventServiceClient;
+use wamux_proto::v1::group_service_client::GroupServiceClient;
 use wamux_proto::v1::media_service_client::MediaServiceClient;
 use wamux_proto::v1::messaging_service_client::MessagingServiceClient;
 
@@ -246,6 +247,90 @@ impl Relay {
             .map_err(refused("SendMedia"))?
             .into_inner();
         sent_key("SendMedia", result.key)
+    }
+
+    /// Deletes a message for everyone in its conversation.
+    pub async fn delete_message(
+        &self,
+        account: &str,
+        target: &MessageRef,
+    ) -> Result<(), RelayError> {
+        let request = pb::DeleteMessageRequest {
+            account: Some(account_ref(account)),
+            target: Some(pb_key(target)),
+            for_everyone: true,
+        };
+        MessagingServiceClient::new(self.channel.clone())
+            .delete_message(request)
+            .await
+            .map_err(refused("DeleteMessage"))?;
+        Ok(())
+    }
+
+    /// Removes people from a group. Each one WhatsApp did not remove comes
+    /// back with its reason.
+    pub async fn remove_participants(
+        &self,
+        account: &str,
+        group: &str,
+        people: &[String],
+    ) -> Result<Vec<(String, String)>, RelayError> {
+        let request = pb::ParticipantsRequest {
+            account: Some(account_ref(account)),
+            group: Some(pb_jid(group)),
+            participants: people.iter().map(|p| pb_jid(p)).collect(),
+        };
+        let response = GroupServiceClient::new(self.channel.clone())
+            .remove_participants(request)
+            .await
+            .map_err(refused("RemoveParticipants"))?
+            .into_inner();
+        Ok(response
+            .results
+            .into_iter()
+            .filter(|r| !r.error.is_empty() || !(r.status.is_empty() || r.status == "200"))
+            .map(|r| {
+                let reason = if r.error.is_empty() {
+                    r.status
+                } else {
+                    r.error
+                };
+                (jid_of(r.jid), reason)
+            })
+            .collect())
+    }
+
+    /// Every jid (`@lid` and phone) of the group's admins.
+    pub async fn group_admins(
+        &self,
+        account: &str,
+        group: &str,
+    ) -> Result<Vec<String>, RelayError> {
+        let request = pb::GroupRef {
+            account: Some(account_ref(account)),
+            group: Some(pb_jid(group)),
+        };
+        let metadata = GroupServiceClient::new(self.channel.clone())
+            .get_group_metadata(request)
+            .await
+            .map_err(refused("GetGroupMetadata"))?
+            .into_inner()
+            .metadata
+            .ok_or(RelayError::Incomplete {
+                rpc: "GetGroupMetadata",
+                field: "the group's metadata",
+            })?;
+        let admin = [
+            pb::GroupParticipantType::Admin as i32,
+            pb::GroupParticipantType::Superadmin as i32,
+        ];
+        Ok(metadata
+            .participants
+            .into_iter()
+            .filter(|p| admin.contains(&p.r#type))
+            .flat_map(|p| [p.jid, p.lid, p.phone_number])
+            .filter_map(opt_jid)
+            .collect())
     }
 
     pub async fn send_reaction(

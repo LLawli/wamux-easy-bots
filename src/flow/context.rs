@@ -162,6 +162,15 @@ impl Context {
         self.set(&format!("{at}.seconds"), Value::text(seconds));
     }
 
+    /// Leaves the account's own jids out of `mentions` and marks a quoted
+    /// message the account sent, so moderation never aims at the bot itself.
+    pub fn know_self(&mut self, is_self: impl Fn(&str) -> bool) {
+        self.mentions.retain(|m| !is_self(m));
+        if let Some(q) = &mut self.quoted {
+            q.from_me = q.participant.as_deref().is_some_and(&is_self);
+        }
+    }
+
     /// The media a `sticker` is made of, or why there is none.
     pub fn media_from(&self, from: MediaSource) -> Result<&Media, &'static str> {
         let own = self.media.as_ref();

@@ -195,7 +195,7 @@ fn condition_scripts<'a>(condition: &'a Condition, out: &mut Vec<&'a [Template]>
                 condition_scripts(c, out);
             }
         }
-        Condition::Compare { .. } | Condition::Stored { .. } => {}
+        Condition::Compare { .. } | Condition::Stored { .. } | Condition::Admin { .. } => {}
     }
 }
 

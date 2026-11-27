@@ -9,6 +9,7 @@ feature is incomplete.
 |---|---|---|
 | "Answer only when mentioned or replied to" in groups | `InboundMessage.mentions` and `quote` were only filled for text messages | Fixed in wamux v0.2.2 (LLawli/wamux#217): every message type carries them. Requires wamux >= 0.2.2. This project reads `mentions` and `quote` and never decodes `raw_message` for them. |
 | Releasing a contact's presence when no bot needs it | No `UnsubscribePresence` RPC, although the library has `unsubscribe` ([LLawli/wamux#271](https://github.com/LLawli/wamux/issues/271)) | Open. This project calls `UnsubscribePresence` when the last bot drops a contact. |
+| `delete-message` of someone else's message in a group | `DeleteMessage` always deletes as the sender, never as a group admin ([LLawli/wamux#276](https://github.com/LLawli/wamux/issues/276)) | Open. This project refuses it with that reason (`ADMIN_REVOKE` in `src/runtime/live.rs`); the request it would send already names the original sender. |
 | A bot knowing its own number (mentions, opening votes on its polls) | `ListAccounts` leaves every account's `jid` unset ([LLawli/wamux#274](https://github.com/LLawli/wamux/issues/274)) | Open. This project asks `GetAccountStatus` for an account whose listing has no jid. |
 
 When a fix ships, record the minimum wamux version here and in the README.

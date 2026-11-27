@@ -128,6 +128,7 @@ impl Runtime {
                 store: Arc::new(store),
                 acks: Acks::default(),
                 router: std::sync::Mutex::new(router),
+                admins: std::sync::Mutex::default(),
             }),
             options,
             queues: HashMap::new(),

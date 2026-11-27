@@ -49,6 +49,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `update "<store>" key="..." { field ... }` changes some fields of a record
   and keeps the rest; `save` replaces the whole record.
 - `add "<var>" <number>`: counters and sums in a bot file, without a script.
+- Group moderation: `remove-member` (the one named, mentioned, or replied
+  to), `delete-message` (the message replied to) and the `admin=` /
+  `not-admin=` conditions. Deleting someone else's message waits for
+  LLawli/wamux#276 and says so.
 - `sticker`: makes a sticker of the image or video sent with the command, or
   of the one it replies to (still or animated, through ffmpeg) and sends it.
 - `{{message.media.kind}}` (`image`, `video`, `audio`, `document`,

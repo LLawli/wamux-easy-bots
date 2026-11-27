@@ -11,8 +11,8 @@ use super::error::ContractError;
 use super::model::{
     Action, AnswerMode, Block, Bot, Command, Commands, CompareOp, Condition,
     DEFAULT_SCRIPT_TIMEOUT, DEFAULT_WHILE_LIMIT, EventHandler, EventKind, Expiry, ForSource,
-    Forward, Handler, Listen, ListenRule, MapCase, MediaSource, Memory, MemoryMode, Output,
-    ReactionTarget, Scope, Script, Store, Trigger, Unknown, Where,
+    Forward, Handler, Listen, ListenRule, MapCase, MediaSource, Memory, MemoryMode, MessageTarget,
+    Output, ReactionTarget, Scope, Script, Store, Trigger, Unknown, Where,
 };
 use super::template::{Path, Template};
 
@@ -72,12 +72,34 @@ const BOT_CHILDREN: &[&str] = &[
 ];
 const LISTEN_CHILDREN: &[&str] = &["group", "groups", "contact", "dm", "answers"];
 const ACTIONS: &[&str] = &[
-    "reply", "send", "react", "sticker", "ask", "poll", "try", "catch", "set", "add", "map",
-    "save", "update", "search", "delete", "run", "stop", "if", "else-if", "else", "while", "for",
+    "reply",
+    "send",
+    "react",
+    "sticker",
+    "delete-message",
+    "remove-member",
+    "ask",
+    "poll",
+    "try",
+    "catch",
+    "set",
+    "add",
+    "map",
+    "save",
+    "update",
+    "search",
+    "delete",
+    "run",
+    "stop",
+    "if",
+    "else-if",
+    "else",
+    "while",
+    "for",
 ];
 const COMBINATORS: &[&str] = &["all", "any", "none"];
 const CONDITION_USAGE: &str = "a condition is `\"<value>\" <operator>=\"<operand>\"`, \
-    `stored=\"<store>\" key=\"<key>\"`, `run \"<program>\" ...`, or `all`/`any`/`none` with `check` lines";
+    `stored=\"<store>\" key=\"<key>\"`, `admin=\"<who>\"`, `run \"<program>\" ...`, or `all`/`any`/`none` with `check` lines";
 
 const TRIGGERS: &[(&str, Trigger)] = &[
     ("all", Trigger::All),
@@ -89,6 +111,10 @@ const ANSWER_MODES: &[(&str, AnswerMode)] = &[
     ("trigger", AnswerMode::Trigger),
     ("reply", AnswerMode::Reply),
     ("any", AnswerMode::Any),
+];
+const MESSAGE_TARGETS: &[(&str, MessageTarget)] = &[
+    ("quoted", MessageTarget::Quoted),
+    ("message", MessageTarget::Message),
 ];
 const MEDIA_SOURCES: &[(&str, MediaSource)] = &[
     ("message", MediaSource::Message),
@@ -861,6 +887,8 @@ impl Parser {
             "reply" => self.reply(node, scope),
             "react" => self.text_action(node, scope).map(Action::React),
             "sticker" => self.sticker(node, scope),
+            "delete-message" => self.delete_message(node, scope),
+            "remove-member" => self.remove_member(node, scope),
             "send" => self.send(node, scope),
             "ask" => self.ask(node, scope),
             "poll" => self.poll(node, scope),
@@ -921,6 +949,39 @@ impl Parser {
         };
         let name = self.message_name(&e);
         Some(Action::Sticker { from, name })
+    }
+
+    fn delete_message(&mut self, node: &KdlNode, scope: &VarScope) -> Option<Action> {
+        let e = self.entries(node, Some(&["target"]));
+        self.no_children(node);
+        if !self.expect_args(node, &e, 0, "delete-message target=\"quoted\"|\"message\"") {
+            return None;
+        }
+        self.needs_message(node, scope, "delete-message");
+        let target = match e.prop("target") {
+            Some(entry) => self.keyword(entry, MESSAGE_TARGETS)?,
+            None => MessageTarget::Quoted,
+        };
+        Some(Action::DeleteMessage { target })
+    }
+
+    fn remove_member(&mut self, node: &KdlNode, scope: &mut VarScope) -> Option<Action> {
+        let e = self.entries(node, Some(&[]));
+        self.no_children(node);
+        match e.args.as_slice() {
+            [] => {
+                // Who is taken from the message: its mentions or its quote.
+                self.needs_message(node, scope, "remove-member");
+                Some(Action::RemoveMember { who: None })
+            }
+            [who] => Some(Action::RemoveMember {
+                who: Some(self.template(who, scope)?),
+            }),
+            _ => {
+                self.expect_args(node, &e, 1, "remove-member \"<who>\"");
+                None
+            }
+        }
     }
 
     /// An action that acts on the message being handled: only where one is.
@@ -1519,6 +1580,22 @@ impl Parser {
             .args
             .first()
             .is_some_and(|a| matches!(a.value(), KdlValue::String(s) if s == "run"));
+        for (prop, negate) in [("admin", false), ("not-admin", true)] {
+            let Some(entry) = e.prop(prop) else {
+                continue;
+            };
+            if !e.args.is_empty() || e.props.len() != 1 {
+                self.err(
+                    node_span(node),
+                    format!("expected `{prop}=\"<who>\"` and nothing else"),
+                );
+                return None;
+            }
+            return Some(Condition::Admin {
+                who: self.template(entry, scope)?,
+                negate,
+            });
+        }
         if let Some(stored) = e.prop("stored") {
             if !e.args.is_empty() || !ops.is_empty() || e.prop("ignore-case").is_some() {
                 self.err(
@@ -1961,7 +2038,7 @@ struct BotParts {
 
 fn condition_props() -> Vec<&'static str> {
     let mut props = CompareOp::NAMES.to_vec();
-    props.extend_from_slice(&["ignore-case", "stored", "key"]);
+    props.extend_from_slice(&["ignore-case", "stored", "key", "admin", "not-admin"]);
     props
 }
 

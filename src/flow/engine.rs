@@ -19,9 +19,10 @@ use serde::{Deserialize, Serialize};
 use crate::contract::Bot;
 use crate::contract::model::{
     Action, AnswerMode, Block, CompareOp, Condition, DEFAULT_SCRIPT_TIMEOUT, EventKind, ForSource,
-    Handler, MapCase, MediaSource, Output, ReactionTarget, Script, Unknown, Where,
+    Handler, MapCase, MediaSource, MessageTarget, Output, ReactionTarget, Script, Unknown, Where,
 };
 use crate::contract::template::{Part, Path, Template};
+use crate::event::is_group;
 
 use super::context::Context;
 use super::effects::{Effects, OutBody, Outgoing, ScriptCall, ScriptResult};
@@ -528,6 +529,11 @@ impl<E: Effects> Run<'_, E> {
                 self.fx.send(out).await?;
             }
             Action::Sticker { from, name } => self.sticker(*from, name.clone()).await?,
+            Action::DeleteMessage { target } => self.delete_message(*target).await?,
+            Action::RemoveMember { who } => {
+                let who = who.as_ref().map(|w| self.render(w, &cur.vars));
+                self.remove_member(who).await?;
+            }
             Action::Set { var, value } => {
                 let value = Value::Text(self.render(value, &cur.vars));
                 cur.vars.insert(var.clone(), value);
@@ -668,6 +674,42 @@ impl<E: Effects> Run<'_, E> {
         Ok(None)
     }
 
+    /// `delete-message`: the message replied to, or the one being handled.
+    async fn delete_message(&mut self, target: MessageTarget) -> Result<(), String> {
+        let message = match target {
+            MessageTarget::Quoted => self.ctx.quoted.as_ref(),
+            MessageTarget::Message => self.ctx.message.as_ref(),
+        };
+        let message = message.ok_or("`delete-message`: the message does not reply to one")?;
+        self.fx.delete_message(message.clone()).await
+    }
+
+    /// `remove-member`: the one named, else the first mentioned, else the
+    /// author of the message replied to.
+    async fn remove_member(&mut self, named: Option<String>) -> Result<(), String> {
+        let group = self.ctx.chat.clone();
+        if !is_group(&group) {
+            return Err("`remove-member` only works in a group".into());
+        }
+        let who = match named {
+            Some(who) if who.trim().is_empty() => {
+                return Err("`remove-member`: the person to remove is empty".into());
+            }
+            Some(who) => who.trim().to_owned(),
+            None => self
+                .ctx
+                .mentions
+                .first()
+                .cloned()
+                .or_else(|| {
+                    let quoted = self.ctx.quoted.as_ref().filter(|q| !q.from_me)?;
+                    quoted.participant.clone()
+                })
+                .ok_or("`remove-member`: mention someone or reply to their message")?,
+        };
+        self.fx.remove_member(&group, &who).await
+    }
+
     /// `sticker`: sends the media as a sticker, quoting the message.
     async fn sticker(&mut self, from: MediaSource, name: Option<String>) -> Result<(), String> {
         let media = self
@@ -776,6 +818,16 @@ impl<E: Effects> Run<'_, E> {
                         return Ok(false);
                     }
                     Ok(self.fx.store_get(store, &key).await?.is_some())
+                }
+                Condition::Admin { who, negate } => {
+                    let group = self.ctx.chat.clone();
+                    if !is_group(&group) {
+                        return Err("`admin` only works in a group".into());
+                    }
+                    let who = self.render(who, vars);
+                    let admin =
+                        !who.trim().is_empty() && self.fx.is_admin(&group, who.trim()).await?;
+                    Ok(admin != *negate)
                 }
                 Condition::Run(argv) => {
                     let (program, result) = self.script(argv, DEFAULT_SCRIPT_TIMEOUT, vars).await?;

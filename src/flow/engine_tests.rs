@@ -18,6 +18,11 @@ struct Fake {
     stores: BTreeMap<(String, String), Record>,
     scripts: VecDeque<ScriptResult>,
     calls: Vec<ScriptCall>,
+    deleted: Vec<MessageRef>,
+    removed: Vec<(String, String)>,
+    admins: Vec<String>,
+    /// What `remove-member` fails with, when set.
+    refuse_removal: Option<String>,
 }
 
 impl Fake {
@@ -42,6 +47,34 @@ impl Fake {
 
 // The fake answers at once, so each method returns a ready future.
 impl Effects for Fake {
+    fn delete_message(
+        &mut self,
+        target: MessageRef,
+    ) -> impl Future<Output = Result<(), String>> + Send {
+        self.deleted.push(target);
+        ready(Ok(()))
+    }
+
+    fn remove_member(
+        &mut self,
+        group: &str,
+        who: &str,
+    ) -> impl Future<Output = Result<(), String>> + Send {
+        if let Some(reason) = &self.refuse_removal {
+            return ready(Err(reason.clone()));
+        }
+        self.removed.push((group.to_owned(), who.to_owned()));
+        ready(Ok(()))
+    }
+
+    fn is_admin(
+        &mut self,
+        _group: &str,
+        who: &str,
+    ) -> impl Future<Output = Result<bool, String>> + Send {
+        ready(Ok(self.admins.iter().any(|a| a == who)))
+    }
+
     fn send(&mut self, out: Outgoing) -> impl Future<Output = Result<Sent, String>> + Send {
         self.sent.push(out);
         ready(Ok(Sent {
@@ -827,5 +860,141 @@ async fn sticker_without_media_is_caught() {
     assert_eq!(
         fx.texts(),
         ["`sticker`: the message has no image or video, and does not reply to one"]
+    );
+}
+
+/// A message in a group, from 111, replying to a message 222 wrote.
+fn group_reply(mentions: &[&str]) -> Context {
+    let event = Event {
+        account: "acc-1".into(),
+        body: EventBody::Message(Message {
+            key: MessageRef {
+                chat: "g@g.us".into(),
+                id: "IN1".into(),
+                from_me: false,
+                participant: Some("111@lid".into()),
+            },
+            sender: Sender {
+                jid: "111@lid".into(),
+                ..Sender::default()
+            },
+            text: "!c".into(),
+            mentions: mentions.iter().map(|m| (*m).to_owned()).collect(),
+            quoted: Some(crate::event::Quoted {
+                id: "Q1".into(),
+                participant: Some("222@lid".into()),
+                media: None,
+            }),
+            ..Message::default()
+        }),
+    };
+    Context::new("t", "acc-1", &event, Some("!c"))
+}
+
+#[tokio::test]
+async fn remove_member_takes_the_mention_else_the_quoted_author() {
+    let remove = bot("remove-member");
+    let mut fx = Fake::default();
+    start(
+        &remove,
+        Root::Command(0),
+        &group_reply(&["333@lid"]),
+        &mut fx,
+    )
+    .await;
+    assert_eq!(fx.removed, [("g@g.us".to_owned(), "333@lid".to_owned())]);
+
+    let mut fx = Fake::default();
+    start(&remove, Root::Command(0), &group_reply(&[]), &mut fx).await;
+    assert_eq!(fx.removed, [("g@g.us".to_owned(), "222@lid".to_owned())]);
+
+    // The bot's own mention (how it was called) is not who to remove.
+    let mut called = group_reply(&["999@lid"]);
+    called.know_self(|j| j == "999@lid");
+    let mut fx = Fake::default();
+    start(&remove, Root::Command(0), &called, &mut fx).await;
+    assert_eq!(fx.removed, [("g@g.us".to_owned(), "222@lid".to_owned())]);
+
+    // Named, it fails when the name comes out empty instead of guessing.
+    let named = bot("remove-member \"{{command.args}}\"");
+    let mut fx = Fake::default();
+    let (_, outcome) = start(
+        &named,
+        Root::Command(0),
+        &group_reply(&["333@lid"]),
+        &mut fx,
+    )
+    .await;
+    assert!(
+        matches!(outcome, Outcome::Failed(ref e) if e.contains("is empty")),
+        "{outcome:?}"
+    );
+    assert_eq!(fx.removed, []);
+}
+
+#[tokio::test]
+async fn remove_member_failures_reach_catch() {
+    let remove = bot("try { remove-member }\ncatch { reply \"{{error.message}}\" }");
+    let mut fx = Fake::default();
+    run(&remove, &mut fx).await;
+    assert_eq!(fx.texts(), ["`remove-member` only works in a group"]);
+
+    let mut fx = Fake {
+        refuse_removal: Some("WhatsApp did not remove 222@lid: 403".into()),
+        ..Fake::default()
+    };
+    start(&remove, Root::Command(0), &group_reply(&[]), &mut fx).await;
+    assert_eq!(fx.texts(), ["WhatsApp did not remove 222@lid: 403"]);
+
+    let mut alone = group_reply(&[]);
+    alone.quoted = None;
+    let mut fx = Fake::default();
+    start(&remove, Root::Command(0), &alone, &mut fx).await;
+    assert_eq!(
+        fx.texts(),
+        ["`remove-member`: mention someone or reply to their message"]
+    );
+}
+
+#[tokio::test]
+async fn delete_message_deletes_the_quoted_one_or_the_command() {
+    let delete = bot("delete-message\ndelete-message target=\"message\"");
+    let mut fx = Fake::default();
+    start(&delete, Root::Command(0), &group_reply(&[]), &mut fx).await;
+    let ids: Vec<&str> = fx.deleted.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(ids, ["Q1", "IN1"]);
+    assert_eq!(fx.deleted[0].participant.as_deref(), Some("222@lid"));
+    assert_eq!(fx.deleted[0].chat, "g@g.us");
+
+    let caught = bot("try { delete-message }\ncatch { reply \"{{error.message}}\" }");
+    let mut fx = Fake::default();
+    run(&caught, &mut fx).await;
+    assert_eq!(
+        fx.texts(),
+        ["`delete-message`: the message does not reply to one"]
+    );
+}
+
+#[tokio::test]
+async fn admin_conditions_ask_about_the_group() {
+    let guarded = bot(
+        "if not-admin=\"{{sender.lid}}\" { reply \"só admin\"; stop }\nif admin=\"{{message.quoted.sender}}\" { reply \"é admin\" }\nreply \"ok\"",
+    );
+    let mut fx = Fake::default();
+    start(&guarded, Root::Command(0), &group_reply(&[]), &mut fx).await;
+    assert_eq!(fx.texts(), ["só admin"]);
+
+    let mut fx = Fake {
+        admins: vec!["111@lid".into(), "222@lid".into()],
+        ..Fake::default()
+    };
+    start(&guarded, Root::Command(0), &group_reply(&[]), &mut fx).await;
+    assert_eq!(fx.texts(), ["é admin", "ok"]);
+
+    let mut fx = Fake::default();
+    let (_, outcome) = run(&guarded, &mut fx).await;
+    assert!(
+        matches!(outcome, Outcome::Failed(ref e) if e == "`admin` only works in a group"),
+        "{outcome:?}"
     );
 }

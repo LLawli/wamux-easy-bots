@@ -282,6 +282,38 @@ service! {
     rest {}
 }
 
+service! {
+    pb::group_service_server::GroupService;
+    unary {
+        create_group "CreateGroup" pb::CreateGroupRequest => pb::GroupJidResponse;
+        add_participants "AddParticipants" pb::ParticipantsRequest => pb::ParticipantsResponse;
+        remove_participants "RemoveParticipants" pb::ParticipantsRequest => pb::ParticipantsResponse;
+        promote_admins "PromoteAdmins" pb::ParticipantsRequest => pb::ParticipantsResponse;
+        demote_admins "DemoteAdmins" pb::ParticipantsRequest => pb::ParticipantsResponse;
+        set_group_subject "SetGroupSubject" pb::GroupTextRequest => pb::Empty;
+        set_group_description "SetGroupDescription" pb::GroupTextRequest => pb::Empty;
+        get_group_metadata "GetGroupMetadata" pb::GroupRef => pb::GroupMetadataResponse;
+        get_invite_link "GetInviteLink" pb::GroupRef => pb::InviteLinkResponse;
+        revoke_invite_link "RevokeInviteLink" pb::GroupRef => pb::InviteLinkResponse;
+        join_with_invite "JoinWithInvite" pb::JoinWithInviteRequest => pb::GroupJidResponse;
+        list_participating "ListParticipating" pb::AccountRef => pb::ListGroupsResponse;
+        leave_group "LeaveGroup" pb::GroupRef => pb::Empty;
+        set_group_announce "SetGroupAnnounce" pb::GroupToggleRequest => pb::Empty;
+        set_group_locked "SetGroupLocked" pb::GroupToggleRequest => pb::Empty;
+        set_group_ephemeral "SetGroupEphemeral" pb::GroupEphemeralRequest => pb::Empty;
+        preview_invite "PreviewInvite" pb::PreviewInviteRequest => pb::GroupMetadataResponse;
+        set_group_photo "SetGroupPhoto" pb::SetGroupPhotoRequest => pb::Empty;
+        get_membership_requests "GetMembershipRequests" pb::GroupRef => pb::MembershipRequestsResponse;
+        approve_membership_requests "ApproveMembershipRequests" pb::ParticipantsRequest => pb::ParticipantsResponse;
+        reject_membership_requests "RejectMembershipRequests" pb::ParticipantsRequest => pb::ParticipantsResponse;
+        set_group_membership_approval "SetGroupMembershipApproval" pb::GroupToggleRequest => pb::Empty;
+        set_group_member_add_mode "SetGroupMemberAddMode" pb::GroupMemberAddModeRequest => pb::Empty;
+        set_group_member_link_mode "SetGroupMemberLinkMode" pb::GroupMemberLinkModeRequest => pb::Empty;
+        set_group_member_share_history_mode "SetGroupMemberShareHistoryMode" pb::GroupMemberShareHistoryModeRequest => pb::Empty;
+    }
+    rest {}
+}
+
 /// A running fake relay. Dropping it stops the server and removes the socket.
 pub struct FakeRelay {
     socket: PathBuf,
@@ -311,7 +343,10 @@ impl FakeRelay {
                 .add_service(pb::contact_service_server::ContactServiceServer::new(
                     services.clone(),
                 ))
-                .add_service(pb::media_service_server::MediaServiceServer::new(services))
+                .add_service(pb::media_service_server::MediaServiceServer::new(
+                    services.clone(),
+                ))
+                .add_service(pb::group_service_server::GroupServiceServer::new(services))
                 .serve_with_incoming(UnixListenerStream::new(listener))
                 .await
                 .expect("the fake relay stopped");

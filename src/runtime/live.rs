@@ -1,9 +1,14 @@
 //! The real [`Effects`]: wamux for sending, SQLite for the stores, child
 //! processes for scripts.
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use crate::event::MessageRef;
+use crate::jid;
 
 use crate::flow::{Context, Effects, OutBody, Outgoing, Record, ScriptCall, ScriptResult, Sent};
 use crate::relay::Relay;
@@ -21,7 +26,20 @@ pub struct Shared {
     pub store: Arc<Store>,
     pub acks: Acks,
     pub router: Mutex<Router>,
+    /// Each group's admins, by account and group, with when they were read.
+    pub admins: Mutex<HashMap<(String, String), AdminList>>,
 }
+
+/// A group's admins, and when they were read.
+pub type AdminList = (Instant, Vec<String>);
+
+/// How long a group's admin list is trusted before it is read again.
+const ADMINS_FRESH: Duration = Duration::from_secs(30);
+
+/// Whether wamux deletes another person's message as a group admin. Until it
+/// does (LLawli/wamux#276) it deletes as the sender, which WhatsApp ignores
+/// for someone else's message, so that is refused here with the reason.
+const ADMIN_REVOKE: bool = false;
 
 /// The effects of one run of one bot, for one event.
 pub struct Live<'a> {
@@ -120,6 +138,33 @@ impl Live<'_> {
         Ok(Sent { id: key.id })
     }
 
+    async fn admins(&self, group: &str) -> Result<Vec<String>, String> {
+        let at = (self.account.to_owned(), group.to_owned());
+        let cached = self
+            .shared
+            .admins
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&at)
+            .filter(|(read, _)| read.elapsed() < ADMINS_FRESH)
+            .map(|(_, admins)| admins.clone());
+        if let Some(admins) = cached {
+            return Ok(admins);
+        }
+        let admins = self
+            .shared
+            .relay
+            .group_admins(self.account, group)
+            .await
+            .map_err(|e| e.to_string())?;
+        self.shared
+            .admins
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(at, (Instant::now(), admins.clone()));
+        Ok(admins)
+    }
+
     /// Runs a store call off the async threads: SQLite blocks on fsync.
     async fn blocking<T: Send + 'static>(
         &self,
@@ -210,6 +255,64 @@ impl Effects for Live<'_> {
                 );
             }
             result
+        }
+    }
+
+    fn delete_message(
+        &mut self,
+        target: MessageRef,
+    ) -> impl Future<Output = Result<(), String>> + Send {
+        let (relay, account) = (&self.shared.relay, self.account);
+        async move {
+            if !target.from_me && !ADMIN_REVOKE {
+                return Err(
+                    "deleting someone else's message needs a wamux that deletes as a \
+                    group admin (LLawli/wamux#276)"
+                        .into(),
+                );
+            }
+            relay
+                .delete_message(account, &target)
+                .await
+                .map_err(|e| e.to_string())
+        }
+    }
+
+    fn remove_member(
+        &mut self,
+        group: &str,
+        who: &str,
+    ) -> impl Future<Output = Result<(), String>> + Send {
+        let (group, who) = (group.to_owned(), jid::person(who));
+        async move {
+            let refused = self
+                .shared
+                .relay
+                .remove_participants(self.account, &group, std::slice::from_ref(&who))
+                .await
+                .map_err(|e| e.to_string())?;
+            // Whoever was removed may have been an admin.
+            self.shared
+                .admins
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&(self.account.to_owned(), group));
+            match refused.first() {
+                None => Ok(()),
+                Some((_, reason)) => Err(format!("WhatsApp did not remove {who}: {reason}")),
+            }
+        }
+    }
+
+    fn is_admin(
+        &mut self,
+        group: &str,
+        who: &str,
+    ) -> impl Future<Output = Result<bool, String>> + Send {
+        let (group, who) = (group.to_owned(), who.to_owned());
+        async move {
+            let admins = self.admins(&group).await?;
+            Ok(admins.iter().any(|admin| jid::names(&who, admin)))
         }
     }
 }

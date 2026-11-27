@@ -300,6 +300,8 @@ entry in the event table of the code, its template variables, and a line here.
 | `send "<text>" [to="<jid>"] [name="<name>"]` | Sends without quoting, to the conversation or to `to`. |
 | `react "<emoji>"` | Reacts to the message that started the run. |
 | `sticker` | Sends a sticker made of the message's image or video, or of the one it replies to. See [Stickers](#stickers). |
+| `delete-message` | Deletes the message replied to for everyone (`target="message"`: the command itself). See [Moderating a group](#moderating-a-group). |
+| `remove-member ["<who>"]` | Removes someone from the group: the one named, else the first one mentioned, else the author of the message replied to. |
 | `ask "<text>" into="<var>" [answer=...] [timeout="<dur>"]` | Sends the question and waits for the person's answer, the whole text of their message. |
 | `poll "<question>" into="<var>" [multiple=#true] { option "<text>" ... }` | Sends a poll and waits for this person's vote: the option chosen, or the list of them with `multiple`. Taking a vote back keeps it waiting. |
 | `set "<var>" "<value>"` | Sets a flow variable. `set "x" ""` empties it. |
@@ -401,6 +403,7 @@ while "{{nome}}" not-matches=#"^[A-Za-zÀ-ÿ ]{3,30}$"# limit=4 {
 |---|---|
 | `"<value>" <op>="<operand>" [ignore-case=#true]` | the comparison holds |
 | `stored="<store>" key="<key>"` | the store has a record under that key |
+| `admin="<who>"`, `not-admin="<who>"` | the person (a jid or a phone number) is, or is not, an admin of the group the run is in; outside a group it fails the run |
 | `run "<program>" "<arg>" ...` | the script exits 0 (1 is false, anything else fails the run) |
 
 Operators: `equals`, `not-equals`, `contains`, `not-contains`, `starts-with`,
@@ -469,6 +472,39 @@ to answer the person. `name=` names the sent sticker, like `reply`.
 
 It needs [ffmpeg](https://ffmpeg.org) with WebP support on the machine;
 `check` warns when a bot makes stickers and ffmpeg is missing.
+
+### Moderating a group
+
+`remove-member` and `delete-message` act on the group the command was sent in,
+and need the bot's account to be an admin there. `if admin="<who>"` and
+`not-admin=` ask WhatsApp who the admins are (read again at most every 30
+seconds), so a command can be kept to admins:
+
+```kdl
+command "remover" {
+    if not-admin="{{sender.lid}}" { reply "Só admins removem."; stop }
+    try {
+        remove-member
+        reply "Removido."
+    }
+    catch { reply "Não consegui: {{error.message}}" }
+}
+command "apagar" {
+    if not-admin="{{sender.lid}}" { stop }
+    try { delete-message }
+    catch { reply "Não consegui apagar: {{error.message}}" }
+}
+```
+
+`/remover @fulano` removes the person mentioned; `/remover` replying to a
+message removes who wrote it. The bot's own mention (how it was called) is
+never the target, and neither is its own message. A failure (the bot is not
+an admin, the person already left, nobody was named) runs `catch`.
+
+`delete-message` deletes the bot's own messages today. Deleting someone
+else's message needs wamux to delete as a group admin
+([LLawli/wamux#276](https://github.com/LLawli/wamux/issues/276)); until that
+ships it fails with that reason instead of pretending to work.
 
 ### Errors: `try` and `catch`
 

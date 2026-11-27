@@ -1,6 +1,6 @@
 //! What a position's queue does with each job.
 
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tracing::{debug, warn};
@@ -76,7 +76,15 @@ async fn on_event(
         on_reaction(loaded, bot, position, event, shared).await;
         return;
     }
-    let ctx = Context::new(&spec.name, &event.account, event, delivery.text.as_deref());
+    let mut ctx = Context::new(&spec.name, &event.account, event, delivery.text.as_deref());
+    let identity = shared
+        .router
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .identity(&event.account)
+        .cloned()
+        .unwrap_or_default();
+    ctx.know_self(|j| identity.is(j));
     let mut live = Live {
         shared,
         bot,

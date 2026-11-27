@@ -207,6 +207,15 @@ pub enum Action {
         name: Option<String>,
     },
     React(Template),
+    /// Deletes a message for everyone: the one replied to, or the command.
+    DeleteMessage {
+        target: MessageTarget,
+    },
+    /// Removes someone from the group: the one named, else the first one
+    /// mentioned, else the author of the message replied to.
+    RemoveMember {
+        who: Option<Template>,
+    },
     /// Sends a sticker made of the message's image or video, or of the one it
     /// replies to.
     Sticker {
@@ -303,6 +312,15 @@ pub fn number(text: &str) -> Option<f64> {
     text.trim().replace(',', ".").parse().ok()
 }
 
+/// Which message `delete-message` deletes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MessageTarget {
+    /// The message replied to.
+    Quoted,
+    /// The message being handled.
+    Message,
+}
+
 /// Whose media a `sticker` is made of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediaSource {
@@ -350,6 +368,12 @@ pub enum Condition {
         key: Template,
     },
     Run(Vec<Template>),
+    /// `admin="<who>"` (or `not-admin=`): whether someone is an admin of the
+    /// group the run is in.
+    Admin {
+        who: Template,
+        negate: bool,
+    },
     All(Vec<Condition>),
     Any(Vec<Condition>),
     None(Vec<Condition>),

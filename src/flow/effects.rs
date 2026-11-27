@@ -8,7 +8,7 @@ use std::time::Duration;
 use std::collections::BTreeMap;
 
 use super::value::{Record, Value};
-use crate::event::Media;
+use crate::event::{Media, MessageRef};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OutBody {
@@ -117,4 +117,24 @@ pub trait Effects: Send {
         &mut self,
         call: ScriptCall,
     ) -> impl Future<Output = Result<ScriptResult, String>> + Send;
+
+    /// Deletes a message for everyone in its conversation.
+    fn delete_message(
+        &mut self,
+        target: MessageRef,
+    ) -> impl Future<Output = Result<(), String>> + Send;
+
+    /// Removes someone from `group`.
+    fn remove_member(
+        &mut self,
+        group: &str,
+        who: &str,
+    ) -> impl Future<Output = Result<(), String>> + Send;
+
+    /// Whether `who` is an admin of `group`.
+    fn is_admin(
+        &mut self,
+        group: &str,
+        who: &str,
+    ) -> impl Future<Output = Result<bool, String>> + Send;
 }

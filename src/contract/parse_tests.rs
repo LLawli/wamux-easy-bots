@@ -631,7 +631,36 @@ fn sticker_lines() {
     );
     has_error(&command("sticker \"x\""), "sticker from=");
     has_error(
-        &bot("on \"presence\" { sticker }\ncommands { command \"c\" { stop } }"),
+        &bot("on \"call\" { sticker }\ncommands { command \"c\" { stop } }"),
         "`sticker` acts on a message",
     );
+}
+
+#[test]
+fn moderation_lines() {
+    ok(&command(
+        "delete-message\ndelete-message target=\"message\"\nremove-member\nremove-member \"{{message.quoted.sender}}\"",
+    ));
+    ok(&command(
+        "if admin=\"{{sender.lid}}\" { stop }\nif not-admin=\"{{sender.lid}}\" { stop }",
+    ));
+    has_error(
+        &command("delete-message target=\"outra\""),
+        "is not one of: quoted, message",
+    );
+    has_error(
+        &command("remove-member \"a\" \"b\""),
+        "remove-member \"<who>\"",
+    );
+    has_error(
+        &command("if admin=\"x\" equals=\"y\" { stop }"),
+        "expected `admin=\"<who>\"` and nothing else",
+    );
+    has_error(
+        &bot("on \"call\" { remove-member }\ncommands { command \"c\" { stop } }"),
+        "`remove-member` acts on a message",
+    );
+    ok(&bot(
+        "on \"call\" { remove-member \"{{call.from}}\" }\ncommands { command \"c\" { stop } }",
+    ));
 }

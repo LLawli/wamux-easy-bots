@@ -664,3 +664,150 @@ async fn a_reply_to_a_photo_becomes_a_sticker() {
         ["Não deu: `sticker`: the message has no image or video, and does not reply to one"]
     );
 }
+
+fn moderation_bot() -> String {
+    format!(
+        r#"bot "moderador" {{
+            account "principal"
+            listen {{ group "{GROUP}" trigger=mention }}
+            commands prefix="/" {{
+                command "remover" {{
+                    if not-admin="{{{{sender.lid}}}}" {{ reply "Só admin."; stop }}
+                    try {{ remove-member; reply "Removido." }}
+                    catch {{ reply "Não deu: {{{{error.message}}}}" }}
+                }}
+                command "apagar" {{
+                    try {{ delete-message }}
+                    catch {{ reply "Não deu: {{{{error.message}}}}" }}
+                }}
+            }}
+        }}"#
+    )
+}
+
+/// A group whose only admin is 111, with the bot knowing its own `@lid`.
+async fn moderation_rig(name: &str) -> Rig {
+    rig_with(name, &[&moderation_bot()], Options::default(), |fake| {
+        own_lid(fake);
+        fake.answer(
+            "GetGroupMetadata",
+            &pb::GroupMetadataResponse {
+                metadata: Some(pb::GroupMetadata {
+                    participants: vec![pb::GroupParticipant {
+                        jid: jid("111@lid"),
+                        phone_number: jid("5561888880000@s.whatsapp.net"),
+                        r#type: pb::GroupParticipantType::Admin as i32,
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }),
+            },
+        );
+    })
+    .await
+}
+
+/// `/command`, sent in the group by `from`, calling the bot by mention and
+/// mentioning `also`, replying to `quoted` (id, author) when given.
+fn moderate(rig: &mut Rig, from: &str, command: &str, also: &[&str], quoted: Option<(&str, &str)>) {
+    let mut mentions = vec![pb::Mention { jid: jid(OWN_LID) }];
+    mentions.extend(also.iter().map(|j| pb::Mention { jid: jid(j) }));
+    rig.say(GROUP, from, &format!("@999 {command}"), |m| {
+        m.mentions = mentions;
+        m.quote = quoted.map(|(id, author)| pb::QuoteContext {
+            quoted: Some(pb::MessageKey {
+                chat: jid(GROUP),
+                id: id.into(),
+                from_me: false,
+                participant: jid(author),
+            }),
+            participant: jid(author),
+        });
+    });
+}
+
+fn removed(rig: &Rig) -> Vec<Vec<pb::Jid>> {
+    rig.fake
+        .requests::<pb::ParticipantsRequest>("RemoveParticipants")
+        .into_iter()
+        .map(|r| r.participants)
+        .collect()
+}
+
+#[tokio::test]
+async fn remove_member_by_mention_or_reply_for_admins_only() {
+    let mut rig = moderation_rig("rt_remove_member").await;
+    let person = |j: &str| vec![pb::Jid { value: j.into() }];
+
+    // An admin names whom to remove; the bot's own mention is not a target.
+    moderate(&mut rig, "111@lid", "/remover @333", &["333@lid"], None);
+    assert_eq!(rig.texts(1).await, ["Removido."]);
+    assert_eq!(removed(&rig), [person("333@lid")]);
+
+    // Replying instead removes the author of the message replied to.
+    moderate(
+        &mut rig,
+        "111@lid",
+        "/remover",
+        &[],
+        Some(("SPAM", "444@lid")),
+    );
+    assert_eq!(rig.texts(2).await[1], "Removido.");
+    assert_eq!(removed(&rig)[1], person("444@lid"));
+
+    // Someone who is not an admin is refused before anything is asked. A
+    // removal forgets the admin list (it may have removed an admin), so it is
+    // read again once, then reused.
+    let reads = |fake: &FakeRelay| fake.requests::<pb::GroupRef>("GetGroupMetadata").len();
+    let before = reads(&rig.fake);
+    for n in [3, 4] {
+        moderate(&mut rig, "555@lid", "/remover @333", &["333@lid"], None);
+        assert_eq!(rig.texts(n).await[n - 1], "Só admin.");
+    }
+    assert_eq!(removed(&rig).len(), 2);
+    assert_eq!(reads(&rig.fake), before + 1);
+
+    // WhatsApp refusing the removal reaches `catch` with its reason.
+    rig.fake.answer(
+        "RemoveParticipants",
+        &pb::ParticipantsResponse {
+            results: vec![pb::ParticipantChange {
+                jid: jid("333@lid"),
+                status: "403".into(),
+                ..Default::default()
+            }],
+        },
+    );
+    moderate(&mut rig, "111@lid", "/remover @333", &["333@lid"], None);
+    assert_eq!(
+        rig.texts(5).await[4],
+        "Não deu: WhatsApp did not remove 333@lid: 403"
+    );
+}
+
+#[tokio::test]
+async fn delete_message_deletes_the_bots_own_and_waits_for_wamux_on_others() {
+    let mut rig = moderation_rig("rt_delete_message").await;
+    let deletes = |fake: &FakeRelay| fake.requests::<pb::DeleteMessageRequest>("DeleteMessage");
+
+    // Deleting someone else's message waits for wamux (LLawli/wamux#276).
+    moderate(
+        &mut rig,
+        "111@lid",
+        "/apagar",
+        &[],
+        Some(("SPAM", "444@lid")),
+    );
+    assert!(rig.texts(1).await[0].contains("LLawli/wamux#276"));
+    assert_eq!(deletes(&rig.fake).len(), 0);
+
+    // The bot's own message is deleted for everyone.
+    moderate(&mut rig, "111@lid", "/apagar", &[], Some(("OUT1", OWN_LID)));
+    wait_until(|| !deletes(&rig.fake).is_empty()).await;
+    let request = &deletes(&rig.fake)[0];
+    let target = request.target.clone().unwrap();
+    assert_eq!(
+        (target.id.as_str(), target.from_me, request.for_everyone),
+        ("OUT1", true, true)
+    );
+}
