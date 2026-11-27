@@ -164,7 +164,19 @@ Equalities written as settings use the store's indexes; `where` lines are
 checked on what they leave, so a store searched by `where` alone is read
 whole.
 
-`key` is therefore not a field name. A `save` or `delete` whose key comes out
+`key` is therefore not a field name. Every value in a store is text: a
+quantity saved as `"5"` is read back as `5` by a number comparison or by
+`add`, which is how a stored count changes:
+
+```kdl
+search "estoque" key="{{command.word.1}}" into="item"
+for each="i" in="item" {
+    set "qtd" "{{i.qtd}}"
+    add "qtd" "{{command.word.2}}"
+    update "estoque" key="{{i.key}}" { field "qtd" "{{qtd}}" }
+}
+if "{{item.count}}" equals=0 { reply "Não tenho {{command.word.1}}." }
+``` A `save` or `delete` whose key comes out
 empty fails the run (it would save a record nothing can find); `stored=` with
 an empty key is false.
 
@@ -357,9 +369,11 @@ for each="t" in="todas" index="n" {
 reply "{{lista}}"
 ```
 
-and the same loop finds the one they named:
+and the same loop finds the one they named, after checking that number
+exists (a `for` that finds nothing does nothing, and says nothing):
 
 ```kdl
+if "{{command.args}}" gt="{{todas.count}}" { reply "Não há a tarefa {{command.args}}."; stop }
 for each="t" in="todas" index="n" {
     if "{{n}}" equals="{{command.args}}" { delete "tarefas" key="{{t.key}}" }
 }
@@ -397,6 +411,9 @@ Regular expressions use [Rust's syntax](https://docs.rs/regex/latest/regex/#synt
 anchored with `^` and `$`. Write them as KDL raw strings, `#"..."#`, so a
 backslash is a backslash: `matches=#"^\d+$"#`. In a normal string it has to
 be doubled: `matches="^\\d+$"`.
+
+The operand is a template like the value, so two fields compare directly:
+`if "{{i.qtd}}" lt="{{i.min}}"`.
 
 `equals` and `not-equals` ignore spaces at either end, which phones often add.
 Numbers are read as people type them: `10`, `2.5` or `2,5`.
