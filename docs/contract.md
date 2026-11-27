@@ -146,7 +146,7 @@ deletes the record it found:
 ```kdl
 search "tarefas" texto="{{texto}}" into="achadas"
 for each="t" in="achadas" {
-    delete "tarefas" key="{{t.key}}"
+    update "tarefas" key="{{t.key}}" { field "feito" "sim" }
 }
 ```
 
@@ -273,6 +273,7 @@ entry in the event table of the code, its template variables, and a line here.
 | `set "<var>" "<value>"` | Sets a flow variable. `set "x" ""` empties it. |
 | `add "<var>" <number>` | Adds a number to a variable, which counts as 0 when unset: `add "pontos" 1`, `add "total" "{{valor}}"`, `add "vidas" -1`. A value that is not a number fails the run. |
 | `save "<store>" key="<key>" { field "<name>" "<value>" ... }` | Writes a record, replacing the one under that key. |
+| `update "<store>" key="<key>" { field "<name>" "<value>" ... }` | Changes the fields named and keeps the others. No record under that key fails the run: `update` never creates one. |
 | `search "<store>" [<field>="<value>" ...] into="<var>"` | Finds records whose fields equal the values (`key=` matches the key), in the order they were first saved. Each record has its fields and `key`. |
 | `delete "<store>" key="<key>"` | Removes a record. |
 | `run "<program>" "<arg>" ... [into="<var>"] [output="text"] [timeout="<dur>"]` | Runs a script. With `into`, its stdout (spaces and newlines at either end removed) goes to a variable; without it, its output is sent. |

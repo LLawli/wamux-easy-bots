@@ -529,6 +529,18 @@ impl<E: Effects> Run<'_, E> {
                 );
                 cur.vars.insert(into.clone(), list);
             }
+            Action::Update { store, key, fields } => {
+                let fields: Record = fields
+                    .iter()
+                    .map(|(name, value)| (name.clone(), self.render(value, &cur.vars)))
+                    .collect();
+                let key = record_key("update", store, key, self.render(key, &cur.vars))?;
+                if !self.fx.store_update(store, &key, fields).await? {
+                    return Err(format!(
+                        "`update` in store `{store}`: no record under key `{key}`"
+                    ));
+                }
+            }
             Action::Delete { store, key } => {
                 let key = record_key("delete", store, key, self.render(key, &cur.vars))?;
                 self.fx.store_delete(store, &key).await?;

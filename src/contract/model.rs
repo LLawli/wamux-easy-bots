@@ -233,6 +233,12 @@ pub enum Action {
         key: Template,
         fields: Vec<(String, Template)>,
     },
+    /// Changes some fields of an existing record, keeping the others.
+    Update {
+        store: String,
+        key: Template,
+        fields: Vec<(String, Template)>,
+    },
     Search {
         store: String,
         filters: Vec<(String, Template)>,

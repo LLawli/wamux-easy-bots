@@ -72,8 +72,8 @@ const BOT_CHILDREN: &[&str] = &[
 ];
 const LISTEN_CHILDREN: &[&str] = &["group", "groups", "contact", "dm", "answers"];
 const ACTIONS: &[&str] = &[
-    "reply", "send", "react", "ask", "poll", "set", "add", "save", "search", "delete", "run",
-    "stop", "if", "else-if", "else", "while", "for",
+    "reply", "send", "react", "ask", "poll", "set", "add", "save", "update", "search", "delete",
+    "run", "stop", "if", "else-if", "else", "while", "for",
 ];
 const COMBINATORS: &[&str] = &["all", "any", "none"];
 const CONDITION_USAGE: &str = "a condition is `\"<value>\" <operator>=\"<operand>\"`, \
@@ -820,7 +820,8 @@ impl Parser {
             "poll" => self.poll(node, scope),
             "set" => self.set(node, scope),
             "add" => self.add(node, scope),
-            "save" => self.save(node, scope),
+            "save" => self.save(node, scope, false),
+            "update" => self.save(node, scope, true),
             "search" => self.search(node, scope),
             "delete" => self.delete(node, scope),
             "run" => self.run(node, scope),
@@ -991,8 +992,13 @@ impl Parser {
         Some(Action::Add { var, amount })
     }
 
-    fn save(&mut self, node: &KdlNode, scope: &mut VarScope) -> Option<Action> {
-        let usage = "save \"<store>\" key=\"<key>\" { field \"<name>\" \"<value>\" }";
+    /// `save` (the whole record) and `update` (some of its fields).
+    fn save(&mut self, node: &KdlNode, scope: &mut VarScope, update: bool) -> Option<Action> {
+        let usage = if update {
+            "update \"<store>\" key=\"<key>\" { field \"<name>\" \"<value>\" }"
+        } else {
+            "save \"<store>\" key=\"<key>\" { field \"<name>\" \"<value>\" }"
+        };
         let e = self.entries(node, Some(&["key"]));
         if !self.expect_args(node, &e, 1, usage) {
             return None;
@@ -1033,13 +1039,14 @@ impl Parser {
         if fields.is_empty() {
             self.err(
                 node_span(node),
-                "`save` has no `field \"<name>\" \"<value>\"`",
+                format!("`{}` has no `field \"<name>\" \"<value>\"`", name(node)),
             );
         }
-        Some(Action::Save {
-            store: store?,
-            key: key?,
-            fields,
+        let (store, key) = (store?, key?);
+        Some(if update {
+            Action::Update { store, key, fields }
+        } else {
+            Action::Save { store, key, fields }
         })
     }
 

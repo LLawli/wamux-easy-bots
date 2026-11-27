@@ -145,6 +145,16 @@ impl Effects for Live<'_> {
         self.blocking(move |s, bot| s.put(bot, &store, &key, &record))
     }
 
+    fn store_update(
+        &mut self,
+        store: &str,
+        key: &str,
+        fields: Record,
+    ) -> impl Future<Output = Result<bool, String>> + Send {
+        let (store, key) = (store.to_owned(), key.to_owned());
+        self.blocking(move |s, bot| s.update(bot, &store, &key, &fields))
+    }
+
     fn store_delete(
         &mut self,
         store: &str,

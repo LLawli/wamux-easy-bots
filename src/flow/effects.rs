@@ -88,6 +88,15 @@ pub trait Effects: Send {
         record: Record,
     ) -> impl Future<Output = Result<(), String>> + Send;
 
+    /// Merges `fields` into the record under `key`; `false` when there is
+    /// none.
+    fn store_update(
+        &mut self,
+        store: &str,
+        key: &str,
+        fields: Record,
+    ) -> impl Future<Output = Result<bool, String>> + Send;
+
     fn store_delete(
         &mut self,
         store: &str,

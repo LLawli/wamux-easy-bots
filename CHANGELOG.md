@@ -36,6 +36,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `vars` (lists from `search` included, each record with its `key`), so it
   can work on what the flow found. docs/contract.md now shows the stdin
   object.
+- `update "<store>" key="..." { field ... }` changes some fields of a record
+  and keeps the rest; `save` replaces the whole record.
 - `add "<var>" <number>`: counters and sums in a bot file, without a script.
 - `{{command.args}}` and `{{command.name}}`: the text after a command and
   the command itself, so `!anota comprar pão` needs no `ask`.

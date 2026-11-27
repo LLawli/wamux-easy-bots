@@ -67,6 +67,20 @@ impl Effects for Fake {
         ready(Ok(()))
     }
 
+    fn store_update(
+        &mut self,
+        store: &str,
+        key: &str,
+        fields: Record,
+    ) -> impl Future<Output = Result<bool, String>> + Send {
+        let found = self.stores.get_mut(&(store.into(), key.into()));
+        let updated = found.is_some();
+        if let Some(record) = found {
+            record.extend(fields);
+        }
+        ready(Ok(updated))
+    }
+
     fn store_delete(
         &mut self,
         store: &str,
@@ -570,4 +584,23 @@ async fn add_counts_and_sums() {
     let (mut cursor, _) = run(&typed, &mut fx).await;
     let outcome = answer(&typed, &mut cursor, "muito", &mut fx).await;
     assert_eq!(outcome, Outcome::Failed("`muito` is not a number".into()));
+}
+
+#[tokio::test]
+async fn update_marks_a_found_record_without_copying_its_fields() {
+    let marking = bot(
+        "save \"s\" key=\"K1\" { field \"texto\" \"leite\"; field \"feito\" \"nao\" }\nupdate \"s\" key=\"K1\" { field \"feito\" \"sim\" }\nsearch \"s\" into=\"r\"\nreply \"{{r.0.texto}} {{r.0.feito}}\"",
+    );
+    let mut fx = Fake::default();
+    run(&marking, &mut fx).await;
+    assert_eq!(fx.texts(), ["leite sim"]);
+
+    let missing = bot("update \"s\" key=\"NADA\" { field \"feito\" \"sim\" }");
+    let mut fx = Fake::default();
+    let (_, outcome) = run(&missing, &mut fx).await;
+    assert_eq!(
+        outcome,
+        Outcome::Failed("`update` in store `s`: no record under key `NADA`".into())
+    );
+    assert!(fx.stores.is_empty(), "update never creates a record");
 }

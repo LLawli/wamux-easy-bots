@@ -191,6 +191,24 @@ impl Store {
         Ok(())
     }
 
+    /// Merges `fields` into the record under `key`, keeping the fields not
+    /// named. Returns whether there was such a record.
+    pub fn update(
+        &self,
+        bot: &str,
+        store: &str,
+        key: &str,
+        fields: &Record,
+    ) -> Result<bool, StoreError> {
+        let patch = serde_json::to_string(fields)?;
+        let changed = self.conn().execute(
+            "UPDATE records SET data = json_patch(data, ?4)
+             WHERE bot = ?1 AND store = ?2 AND key = ?3",
+            params![bot, store, key, patch],
+        )?;
+        Ok(changed > 0)
+    }
+
     pub fn delete(&self, bot: &str, store: &str, key: &str) -> Result<(), StoreError> {
         self.conn().execute(
             "DELETE FROM records WHERE bot = ?1 AND store = ?2 AND key = ?3",

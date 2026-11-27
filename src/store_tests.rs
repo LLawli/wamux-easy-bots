@@ -279,3 +279,31 @@ fn search_gives_each_key_and_filters_by_it() {
     let one = store.search("b", "t", &filter("key", "K2")).unwrap();
     assert_eq!(one, [("K2".to_owned(), record(&[("texto", "pão")]))]);
 }
+
+#[test]
+fn update_changes_some_fields_and_keeps_the_rest() {
+    let store = Store::open_in_memory().unwrap();
+    store
+        .put(
+            "b",
+            "t",
+            "K1",
+            &record(&[("texto", "leite"), ("feito", "nao")]),
+        )
+        .unwrap();
+    assert!(
+        store
+            .update("b", "t", "K1", &record(&[("feito", "sim")]))
+            .unwrap()
+    );
+    assert_eq!(
+        store.get("b", "t", "K1").unwrap(),
+        Some(record(&[("texto", "leite"), ("feito", "sim")]))
+    );
+    assert!(
+        !store
+            .update("b", "t", "NADA", &record(&[("feito", "sim")]))
+            .unwrap()
+    );
+    assert_eq!(store.get("b", "t", "NADA").unwrap(), None);
+}

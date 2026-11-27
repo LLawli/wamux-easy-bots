@@ -507,3 +507,16 @@ fn add_needs_a_number() {
     ok(&command("add \"pontos\" 1\nreply \"{{pontos}}\""));
     has_error(&command("add \"pontos\" \"um\""), "`um` is not a number");
 }
+
+#[test]
+fn update_reads_like_save() {
+    let source = bot(
+        "store \"s\" { }\ncommands { command \"c\" { update \"s\" key=\"k\" { field \"feito\" \"sim\" } } }",
+    );
+    let loaded = ok(&source);
+    assert!(matches!(body(&loaded), [Action::Update { fields, .. }] if fields.len() == 1));
+    has_error(
+        &bot("store \"s\" { }\ncommands { command \"c\" { update \"s\" key=\"k\" { } } }"),
+        "`update` has no `field",
+    );
+}
