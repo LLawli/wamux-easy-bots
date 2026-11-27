@@ -1,7 +1,7 @@
 use wamux_proto::v1 as pb;
 
 use super::from_envelope;
-use crate::event::{CallAction, Connection, EventBody, MessageRef, ReceiptKind};
+use crate::event::{CallAction, Connection, EventBody, MediaKind, MessageRef, ReceiptKind};
 
 #[expect(
     clippy::unnecessary_wraps,
@@ -238,4 +238,107 @@ fn a_message_whose_raw_bytes_are_not_a_vote_stays_a_message() {
         body(pb::event_envelope::Event::Message(m)),
         EventBody::Message(_)
     ));
+}
+
+#[test]
+fn a_message_carries_its_media_and_the_quoted_media() {
+    use prost::Message as _;
+    use waproto::whatsapp as wa;
+    let gif = wa::Message {
+        video_message: Some(Box::new(wa::message::VideoMessage {
+            mimetype: Some("video/mp4".into()),
+            direct_path: Some("/v/gif".into()),
+            media_key: Some(vec![7]),
+            seconds: Some(3),
+            gif_playback: Some(true),
+            ..Default::default()
+        })),
+        ..Default::default()
+    };
+    let photo_reply = wa::Message {
+        image_message: Some(Box::new(wa::message::ImageMessage {
+            mimetype: Some("image/jpeg".into()),
+            direct_path: Some("/v/photo".into()),
+            file_length: Some(1234),
+            context_info: Some(Box::new(wa::ContextInfo {
+                quoted_message: Some(Box::new(gif)),
+                ..Default::default()
+            })),
+            ..Default::default()
+        })),
+        ..Default::default()
+    };
+    let wrapped = wa::Message {
+        ephemeral_message: Some(Box::new(wa::message::FutureProofMessage {
+            message: Some(Box::new(photo_reply)),
+        })),
+        ..Default::default()
+    };
+    let m = pb::InboundMessage {
+        key: Some(key("g@g.us", "M1")),
+        caption: "!figurinha".into(),
+        quote: Some(pb::QuoteContext {
+            quoted: Some(key("g@g.us", "Q1")),
+            participant: jid("222@lid"),
+        }),
+        raw_message: wrapped.encode_to_vec(),
+        ..Default::default()
+    };
+    let EventBody::Message(m) = body(pb::event_envelope::Event::Message(m)) else {
+        panic!("expected a message")
+    };
+    let own = *m.media.expect("the photo");
+    assert_eq!(
+        (own.kind, own.mime.as_str(), own.file_length),
+        (MediaKind::Image, "image/jpeg", 1234)
+    );
+    let quoted = m.quoted.expect("a quote");
+    assert_eq!(quoted.participant.as_deref(), Some("222@lid"));
+    let gif = *quoted.media.expect("the quoted gif");
+    assert_eq!(
+        (gif.kind, gif.seconds, gif.animated),
+        (MediaKind::Video, 3, true)
+    );
+    assert_eq!(gif.direct_path, "/v/gif");
+}
+
+#[test]
+fn a_text_reply_to_a_sticker_carries_the_sticker() {
+    use prost::Message as _;
+    use waproto::whatsapp as wa;
+    let reply = wa::Message {
+        extended_text_message: Some(Box::new(wa::message::ExtendedTextMessage {
+            text: Some("!figurinha".into()),
+            context_info: Some(Box::new(wa::ContextInfo {
+                quoted_message: Some(Box::new(wa::Message {
+                    sticker_message: Some(Box::new(wa::message::StickerMessage {
+                        mimetype: Some("image/webp".into()),
+                        direct_path: Some("/v/st".into()),
+                        is_animated: Some(true),
+                        ..Default::default()
+                    })),
+                    ..Default::default()
+                })),
+                ..Default::default()
+            })),
+            ..Default::default()
+        })),
+        ..Default::default()
+    };
+    let m = pb::InboundMessage {
+        key: Some(key("x@lid", "M2")),
+        text: "!figurinha".into(),
+        raw_message: reply.encode_to_vec(),
+        quote: Some(pb::QuoteContext {
+            quoted: Some(key("x@lid", "Q2")),
+            participant: None,
+        }),
+        ..Default::default()
+    };
+    let EventBody::Message(m) = body(pb::event_envelope::Event::Message(m)) else {
+        panic!("expected a message")
+    };
+    assert_eq!(m.media, None);
+    let sticker = *m.quoted.and_then(|q| q.media).expect("the sticker");
+    assert_eq!((sticker.kind, sticker.animated), (MediaKind::Sticker, true));
 }

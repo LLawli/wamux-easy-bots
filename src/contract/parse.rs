@@ -108,7 +108,20 @@ const EVENT_ROOTS: &[(&str, EventKind, &[&str])] = &[
     (
         "message",
         EventKind::Message,
-        &["id", "text", "full-text", "mentions", "quoted.id"],
+        &[
+            "id",
+            "text",
+            "full-text",
+            "mentions",
+            "media.kind",
+            "media.mime",
+            "media.seconds",
+            "quoted.id",
+            "quoted.sender",
+            "quoted.media.kind",
+            "quoted.media.mime",
+            "quoted.media.seconds",
+        ],
     ),
     (
         "reaction",

@@ -15,12 +15,12 @@ use wamux_proto::v1::event_service_client::EventServiceClient;
 use wamux_proto::v1::messaging_service_client::MessagingServiceClient;
 
 use crate::event::{
-    Call, CallAction, Connection, Event, EventBody, Message, MessageRef, PollVote, Presence,
-    Quoted, Reaction, Receipt, ReceiptKind, Sender, ServerAck,
+    Call, CallAction, Connection, Event, EventBody, Media, MediaKind, Message, MessageRef,
+    PollVote, Presence, Quoted, Reaction, Receipt, ReceiptKind, Sender, ServerAck,
 };
 
 /// How deep wrappers (`ephemeral`, `deviceSent`) are opened before giving up.
-const MAX_WRAPPERS: usize = 4;
+const MAX_WRAPPERS: usize = 6;
 
 #[derive(Debug, thiserror::Error)]
 pub enum RelayError {
@@ -411,6 +411,7 @@ fn inbound(m: pb::InboundMessage) -> EventBody {
         });
     }
     let text = if m.text.is_empty() { m.caption } else { m.text };
+    let (media, quoted_media) = media_of(&m.raw_message);
     EventBody::Message(Message {
         key,
         sender,
@@ -422,8 +423,10 @@ fn inbound(m: pb::InboundMessage) -> EventBody {
             Some(Quoted {
                 id: quoted.id,
                 participant: opt_jid(q.participant).or_else(|| opt_jid(quoted.participant)),
+                media: quoted_media,
             })
         }),
+        media,
         is_edit: m.is_edit,
         is_delete: m.is_delete,
         raw: m.raw_message,
@@ -438,18 +441,7 @@ fn poll_vote_of(raw: &[u8]) -> Option<(MessageRef, Vec<u8>, Vec<u8>)> {
     if raw.is_empty() {
         return None;
     }
-    let mut message = wa::Message::decode(raw).ok()?;
-    for _ in 0..MAX_WRAPPERS {
-        let inner = message
-            .ephemeral_message
-            .take()
-            .and_then(|w| w.message)
-            .or_else(|| message.device_sent_message.take().and_then(|w| w.message));
-        match inner {
-            Some(inner) => message = *inner,
-            None => break,
-        }
-    }
+    let message = unwrapped(wa::Message::decode(raw).ok()?);
     let update = message.poll_update_message?;
     let key = update.poll_creation_message_key?;
     let vote = update.vote?;
@@ -460,6 +452,104 @@ fn poll_vote_of(raw: &[u8]) -> Option<(MessageRef, Vec<u8>, Vec<u8>)> {
         participant: key.participant.filter(|p| !p.is_empty()),
     };
     Some((poll, vote.enc_payload?, vote.enc_iv?))
+}
+
+/// The message inside the envelopes WhatsApp wraps it in (disappearing,
+/// sent from another of the account's devices, view once, captioned
+/// document).
+fn unwrapped(mut message: waproto::whatsapp::Message) -> waproto::whatsapp::Message {
+    for _ in 0..MAX_WRAPPERS {
+        let inner = message
+            .ephemeral_message
+            .take()
+            .and_then(|w| w.message)
+            .or_else(|| message.device_sent_message.take().and_then(|w| w.message))
+            .or_else(|| message.view_once_message.take().and_then(|w| w.message))
+            .or_else(|| message.view_once_message_v2.take().and_then(|w| w.message))
+            .or_else(|| {
+                message
+                    .document_with_caption_message
+                    .take()
+                    .and_then(|w| w.message)
+            });
+        match inner {
+            Some(inner) => message = *inner,
+            None => break,
+        }
+    }
+    message
+}
+
+/// The media of a message (`raw`, a serialized `wa.Message`), and the media
+/// of the message it quotes, from the copy of it a reply carries.
+fn media_of(raw: &[u8]) -> (Option<Box<Media>>, Option<Box<Media>>) {
+    use prost::Message as _;
+    use waproto::whatsapp as wa;
+    let Some(message) = (!raw.is_empty())
+        .then(|| wa::Message::decode(raw).ok())
+        .flatten()
+        .map(unwrapped)
+    else {
+        return (None, None);
+    };
+    let (own, context) = media_in(&message);
+    let context = context.or_else(|| {
+        message
+            .extended_text_message
+            .as_ref()
+            .and_then(|m| m.context_info.as_deref())
+    });
+    let quoted = context
+        .and_then(|c| c.quoted_message.clone())
+        .map(|q| unwrapped(*q))
+        .and_then(|q| media_in(&q).0);
+    (own.map(Box::new), quoted.map(Box::new))
+}
+
+/// The one media a message carries, with its quote context.
+fn media_in(
+    m: &waproto::whatsapp::Message,
+) -> (Option<Media>, Option<&waproto::whatsapp::ContextInfo>) {
+    macro_rules! media {
+        ($msg:expr, $kind:expr, $seconds:expr, $animated:expr) => {{
+            let msg = $msg;
+            let media = Media {
+                kind: $kind,
+                mime: msg.mimetype.clone().unwrap_or_default(),
+                direct_path: msg.direct_path.clone().unwrap_or_default(),
+                media_key: msg.media_key.clone().unwrap_or_default(),
+                file_enc_sha256: msg.file_enc_sha256.clone().unwrap_or_default(),
+                file_sha256: msg.file_sha256.clone().unwrap_or_default(),
+                file_length: msg.file_length.unwrap_or_default(),
+                seconds: $seconds,
+                animated: $animated,
+            };
+            // Without a path there is nothing to download.
+            let media = Some(media).filter(|m| !m.direct_path.is_empty());
+            (media, msg.context_info.as_deref())
+        }};
+    }
+    if let Some(x) = &m.image_message {
+        return media!(x, MediaKind::Image, 0, false);
+    }
+    if let Some(x) = m.video_message.as_ref().or(m.ptv_message.as_ref()) {
+        return media!(
+            x,
+            MediaKind::Video,
+            x.seconds.unwrap_or_default(),
+            x.gif_playback.unwrap_or(false)
+        );
+    }
+    if let Some(x) = &m.sticker_message {
+        return media!(x, MediaKind::Sticker, 0, x.is_animated.unwrap_or(false));
+    }
+    if let Some(x) = &m.audio_message {
+        return media!(x, MediaKind::Audio, x.seconds.unwrap_or_default(), false);
+    }
+    if let Some(x) = &m.document_message {
+        return media!(x, MediaKind::Document, 0, false);
+    }
+    (None, None)
 }
 
 fn receipt(r: pb::ReceiptEvent) -> Receipt {

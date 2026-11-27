@@ -482,6 +482,9 @@ Any string may contain `{{path}}`, replaced when the action runs. To write
 | `message.id`, `message.text` | The message being handled (after an `ask`, the answer); `text` has the leading mention of the bot removed |
 | `message.full-text` | The text exactly as sent |
 | `message.mentions`, `message.quoted.id` | Who it mentions; what it quotes |
+| `message.quoted.sender` | Who wrote the quoted message (empty when it quotes nothing) |
+| `message.media.kind`, `.mime`, `.seconds` | The message's own media: `image`, `video`, `audio`, `document`, `sticker`, or empty; its type; its length for audio and video |
+| `message.quoted.media.kind`, `.mime`, `.seconds` | The same for the quoted message's media |
 | `reaction.emoji`, `reaction.target-id`, `reaction.message` | On `reaction`; `message` is the reacted message's `name` |
 | `vote.options` | On `poll-vote`: the chosen options |
 | `presence.jid`, `presence.online`, `presence.state` | On `presence` |

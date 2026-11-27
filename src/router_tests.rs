@@ -152,7 +152,7 @@ fn a_reply_triggers_only_the_bot_that_was_replied_to() {
     let mut reply = message(GROUP, "111@lid", "resposta");
     reply.quoted = Some(Quoted {
         id: "OUT-B".into(),
-        participant: None,
+        ..Quoted::default()
     });
     assert_eq!(
         routed(&router, &on("acc-1", EventBody::Message(reply))),

@@ -74,6 +74,8 @@ pub struct Message {
     /// Jids the message mentions.
     pub mentions: Vec<String>,
     pub quoted: Option<Quoted>,
+    /// The message's own image, video, audio, document or sticker.
+    pub media: Option<Box<Media>>,
     pub is_edit: bool,
     pub is_delete: bool,
     /// The serialized `wa.Message`, for what has no typed field (poll votes).
@@ -92,6 +94,46 @@ pub struct Quoted {
     pub id: String,
     /// Who wrote the quoted message, when WhatsApp said.
     pub participant: Option<String>,
+    /// The quoted message's media, read from the copy a reply carries.
+    pub media: Option<Box<Media>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaKind {
+    Image,
+    Video,
+    Audio,
+    Document,
+    Sticker,
+}
+
+impl MediaKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Image => "image",
+            Self::Video => "video",
+            Self::Audio => "audio",
+            Self::Document => "document",
+            Self::Sticker => "sticker",
+        }
+    }
+}
+
+/// A media file on WhatsApp's servers: what downloading it takes, and what
+/// it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Media {
+    pub kind: MediaKind,
+    pub mime: String,
+    pub direct_path: String,
+    pub media_key: Vec<u8>,
+    pub file_enc_sha256: Vec<u8>,
+    pub file_sha256: Vec<u8>,
+    pub file_length: u64,
+    /// For audio and video, when WhatsApp said.
+    pub seconds: u32,
+    /// A video played as a GIF, or an animated sticker.
+    pub animated: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

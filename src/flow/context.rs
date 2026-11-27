@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use crate::contract::model::EventKind;
-use crate::event::{Event, EventBody, MessageRef, Sender, is_group};
+use crate::event::{Event, EventBody, Media, MessageRef, Sender, is_group};
 use crate::jid;
 
 use super::value::Value;
@@ -20,6 +20,14 @@ pub struct Context {
     pub message: Option<MessageRef>,
     /// The event's name, as `on` and `events` write it.
     pub kind: &'static str,
+    /// The message's own media (`sticker` makes one of it).
+    pub media: Option<Media>,
+    /// The message this one quotes: `delete-message` and `remove-member`
+    /// act on it. `from_me` is not known here.
+    pub quoted: Option<MessageRef>,
+    pub quoted_media: Option<Media>,
+    /// Who the message mentions.
+    pub mentions: Vec<String>,
 }
 
 /// The environment variables a script gets, and the built-in each holds.
@@ -56,10 +64,29 @@ impl Context {
                 ctx.set("message.full-text", Value::text(&m.text));
                 ctx.set("message.text", Value::text(text.unwrap_or(&m.text)));
                 ctx.set("message.mentions", texts(&m.mentions));
-                if let Some(q) = &m.quoted {
-                    ctx.set("message.quoted.id", Value::text(&q.id));
-                }
+                ctx.media_vars("message.media", m.media.as_deref());
+                let q = m.quoted.as_ref();
+                ctx.set(
+                    "message.quoted.id",
+                    Value::text(q.map_or("", |q| q.id.as_str())),
+                );
+                let author = q.and_then(|q| q.participant.as_deref());
+                ctx.set(
+                    "message.quoted.sender",
+                    Value::text(author.unwrap_or_default()),
+                );
+                let quoted_media = q.and_then(|q| q.media.as_deref());
+                ctx.media_vars("message.quoted.media", quoted_media);
                 ctx.message = Some(m.key.clone());
+                ctx.media = m.media.as_deref().cloned();
+                ctx.quoted = q.map(|q| MessageRef {
+                    chat: m.key.chat.clone(),
+                    id: q.id.clone(),
+                    from_me: false,
+                    participant: q.participant.clone(),
+                });
+                ctx.quoted_media = quoted_media.cloned();
+                ctx.mentions.clone_from(&m.mentions);
             }
             EventBody::Reaction(r) => {
                 ctx.conversation(&r.key.chat);
@@ -122,6 +149,17 @@ impl Context {
         self.kind = EventKind::PollVote.name();
         self.set("vote.options", texts(options));
         self
+    }
+
+    /// `<at>.kind` (`image`, `video`, `audio`, `document`, `sticker`, or
+    /// empty), `<at>.mime` and `<at>.seconds`.
+    fn media_vars(&mut self, at: &str, media: Option<&Media>) {
+        let kind = media.map_or("", |m| m.kind.name());
+        let mime = media.map_or("", |m| m.mime.as_str());
+        let seconds = media.map_or(String::new(), |m| m.seconds.to_string());
+        self.set(&format!("{at}.kind"), Value::text(kind));
+        self.set(&format!("{at}.mime"), Value::text(mime));
+        self.set(&format!("{at}.seconds"), Value::text(seconds));
     }
 
     pub fn builtin(&self, path: &str) -> Option<&Value> {
@@ -234,7 +272,7 @@ fn texts(items: &[String]) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::event::{Message, Quoted};
+    use crate::event::{MediaKind, Message, Quoted};
 
     #[test]
     fn a_message_fills_sender_chat_and_message() {
@@ -255,7 +293,18 @@ mod tests {
                 text: "@123 !cadastro".into(),
                 quoted: Some(Quoted {
                     id: "Q1".into(),
-                    participant: None,
+                    participant: Some("222@lid".into()),
+                    media: Some(Box::new(Media {
+                        kind: MediaKind::Image,
+                        mime: "image/jpeg".into(),
+                        direct_path: "/v/x".into(),
+                        media_key: vec![1],
+                        file_enc_sha256: vec![2],
+                        file_sha256: vec![3],
+                        file_length: 10,
+                        seconds: 0,
+                        animated: false,
+                    })),
                 }),
                 ..Message::default()
             }),
@@ -269,6 +318,10 @@ mod tests {
         assert_eq!(get("message.text").as_deref(), Some("!cadastro"));
         assert_eq!(get("message.full-text").as_deref(), Some("@123 !cadastro"));
         assert_eq!(get("message.quoted.id").as_deref(), Some("Q1"));
+        assert_eq!(get("message.quoted.sender").as_deref(), Some("222@lid"));
+        assert_eq!(get("message.quoted.media.kind").as_deref(), Some("image"));
+        assert_eq!(get("message.media.kind").as_deref(), Some(""));
+        assert_eq!(ctx.quoted.as_ref().map(|q| q.chat.as_str()), Some("g@g.us"));
         assert_eq!(get("bot.name").as_deref(), Some("rpg"));
         assert_eq!(ctx.chat, "g@g.us");
 
