@@ -11,8 +11,8 @@ use super::error::ContractError;
 use super::model::{
     Action, AnswerMode, Block, Bot, Command, Commands, CompareOp, Condition,
     DEFAULT_SCRIPT_TIMEOUT, DEFAULT_WHILE_LIMIT, EventHandler, EventKind, Expiry, ForSource,
-    Forward, Handler, Listen, ListenRule, Memory, MemoryMode, Output, ReactionTarget, Scope,
-    Script, Store, Trigger, Unknown, Where,
+    Forward, Handler, Listen, ListenRule, MapCase, Memory, MemoryMode, Output, ReactionTarget,
+    Scope, Script, Store, Trigger, Unknown, Where,
 };
 use super::template::{Path, Template};
 
@@ -984,39 +984,71 @@ impl Parser {
             None => false,
         };
         let children = self.children(node, usage)?;
-        let mut cases: Vec<(String, Template)> = Vec::new();
+        let mut cases: Vec<(MapCase, Template)> = Vec::new();
         let mut otherwise = None;
         for child in children.nodes() {
-            let case = name(child).to_owned();
-            let e = self.entries(child, Some(&[]));
-            self.no_children(child);
-            let line = format!("\"{case}\" \"<result>\"");
-            if !self.expect_args(child, &e, 1, &line) {
-                continue;
-            }
-            let Some(result) = self.template(e.args[0], scope) else {
-                continue;
-            };
-            let fold = |s: &str| {
-                let s = s.trim();
-                if ignore_case {
-                    s.to_lowercase()
-                } else {
-                    s.to_owned()
+            match name(child) {
+                "else" => {
+                    let result = self.map_result(child, Some(&[]), "else \"<result>\"", scope);
+                    if otherwise.is_some() {
+                        self.err(node_span(child), "`else` appears more than once");
+                    }
+                    otherwise = result.map(|(_, r)| r).or(otherwise);
                 }
-            };
-            if case == "else" {
-                if otherwise.is_some() {
-                    self.err(node_span(child), "`else` appears more than once");
+                "when" => {
+                    let Some((e, result)) = self.map_result(
+                        child,
+                        Some(&CompareOp::NAMES),
+                        "when <operator>=\"<value>\" \"<result>\"",
+                        scope,
+                    ) else {
+                        continue;
+                    };
+                    let [(op, operand)] = e.props.as_slice() else {
+                        self.err(
+                            node_span(child),
+                            "a `when` line has one operator, like `when contains=\"x\" \"y\"`",
+                        );
+                        continue;
+                    };
+                    let Some(operand_t) = self.template(operand, scope) else {
+                        continue;
+                    };
+                    let op = self.compare_op(op, operand, &operand_t, ignore_case);
+                    cases.push((
+                        MapCase::When {
+                            op,
+                            operand: operand_t,
+                        },
+                        result,
+                    ));
                 }
-                otherwise = Some(result);
-            } else if cases.iter().any(|(c, _)| fold(c) == fold(&case)) {
-                self.err(
-                    node_span(child),
-                    format!("the case `{case}` appears more than once"),
-                );
-            } else {
-                cases.push((case, result));
+                case => {
+                    let case = case.to_owned();
+                    let line = format!("\"{case}\" \"<result>\"");
+                    let Some((_, result)) = self.map_result(child, Some(&[]), &line, scope) else {
+                        continue;
+                    };
+                    let fold = |s: &str| {
+                        let s = s.trim();
+                        if ignore_case {
+                            s.to_lowercase()
+                        } else {
+                            s.to_owned()
+                        }
+                    };
+                    let repeated = cases
+                        .iter()
+                        .any(|(c, _)| matches!(c, MapCase::Is(c) if fold(c) == fold(&case)));
+                    if repeated {
+                        self.err(
+                            node_span(child),
+                            format!("the case `{case}` appears more than once"),
+                        );
+                    } else {
+                        cases.push((MapCase::Is(case), result));
+                    }
+                }
             }
         }
         if cases.is_empty() {
@@ -1033,6 +1065,23 @@ impl Parser {
             otherwise,
             ignore_case,
         })
+    }
+
+    /// A `map` line's settings and its one argument, the result.
+    fn map_result<'a>(
+        &mut self,
+        node: &'a KdlNode,
+        allowed: Option<&[&str]>,
+        usage: &str,
+        scope: &mut VarScope,
+    ) -> Option<(Entries<'a>, Template)> {
+        let e = self.entries(node, allowed);
+        self.no_children(node);
+        if !self.expect_args(node, &e, 1, usage) {
+            return None;
+        }
+        let result = self.template(e.args[0], scope)?;
+        Some((e, result))
     }
 
     fn add(&mut self, node: &KdlNode, scope: &mut VarScope) -> Option<Action> {

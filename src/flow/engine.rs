@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use crate::contract::Bot;
 use crate::contract::model::{
     Action, AnswerMode, Block, CompareOp, Condition, DEFAULT_SCRIPT_TIMEOUT, EventKind, ForSource,
-    Handler, Output, ReactionTarget, Script, Unknown, Where,
+    Handler, MapCase, Output, ReactionTarget, Script, Unknown, Where,
 };
 use crate::contract::template::{Part, Path, Template};
 
@@ -528,7 +528,9 @@ impl<E: Effects> Run<'_, E> {
                 ignore_case,
             } => {
                 let value = self.render(value, &cur.vars);
-                let result = map_case(&value, cases, otherwise.as_ref(), *ignore_case)
+                let result = self
+                    .map_case(&value, cases, *ignore_case, &cur.vars)?
+                    .or(otherwise.as_ref())
                     .ok_or_else(|| format!("`map` into `{var}`: `{value}` matches no case"))?;
                 let result = Value::Text(self.render(result, &cur.vars));
                 cur.vars.insert(var.clone(), result);
@@ -628,6 +630,38 @@ impl<E: Effects> Run<'_, E> {
                 })
                 .collect(),
         ))
+    }
+
+    /// The result of the first `map` line `value` matches: a text equal to
+    /// it (spaces at either end ignored, and case when asked), or a `when`
+    /// comparison it passes.
+    fn map_case<'c>(
+        &self,
+        value: &str,
+        cases: &'c [(MapCase, Template)],
+        ignore_case: bool,
+        vars: &BTreeMap<String, Value>,
+    ) -> Result<Option<&'c Template>, String> {
+        let fold = |s: &str| {
+            let s = s.trim();
+            if ignore_case {
+                s.to_lowercase()
+            } else {
+                s.to_owned()
+            }
+        };
+        for (case, result) in cases {
+            let hit = match case {
+                MapCase::Is(text) => fold(text) == fold(value),
+                MapCase::When { op, operand } => {
+                    compare(op, value, &self.render(operand, vars), ignore_case)?
+                }
+            };
+            if hit {
+                return Ok(Some(result));
+            }
+        }
+        Ok(None)
     }
 
     async fn run_script(
@@ -867,30 +901,6 @@ fn matches(
         .build()
         .map(|re| re.is_match(value))
         .map_err(|e| format!("`{pattern}` is not a valid regular expression: {e}"))
-}
-
-/// The result for `value` in a `map`: its case (spaces at either end
-/// ignored, and case when asked), or `else`.
-fn map_case<'a>(
-    value: &str,
-    cases: &'a [(String, Template)],
-    otherwise: Option<&'a Template>,
-    ignore_case: bool,
-) -> Option<&'a Template> {
-    let fold = |s: &str| {
-        let s = s.trim();
-        if ignore_case {
-            s.to_lowercase()
-        } else {
-            s.to_owned()
-        }
-    };
-    let wanted = fold(value);
-    cases
-        .iter()
-        .find(|(case, _)| fold(case) == wanted)
-        .map(|(_, result)| result)
-        .or(otherwise)
 }
 
 /// A number as text: no `.0` on a whole number, and no float noise

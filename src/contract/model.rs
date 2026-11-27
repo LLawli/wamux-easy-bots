@@ -227,7 +227,8 @@ pub enum Action {
     Map {
         var: String,
         value: Template,
-        cases: Vec<(String, Template)>,
+        /// In file order; the first that matches gives the result.
+        cases: Vec<(MapCase, Template)>,
         otherwise: Option<Template>,
         ignore_case: bool,
     },
@@ -288,6 +289,15 @@ pub const DEFAULT_WHILE_LIMIT: u32 = 100;
 /// literal the file accepts is one the comparison can use.
 pub fn number(text: &str) -> Option<f64> {
     text.trim().replace(',', ".").parse().ok()
+}
+
+/// One line of a `map`.
+#[derive(Debug, Clone)]
+pub enum MapCase {
+    /// `"oito" "8"`: the value is this text.
+    Is(String),
+    /// `when matches=#"..."# "3"`: the value passes this comparison.
+    When { op: CompareOp, operand: Template },
 }
 
 /// `where "<field>" <op>="<operand>"` in a `search`: the record's field

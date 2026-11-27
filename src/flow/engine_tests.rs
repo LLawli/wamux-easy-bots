@@ -691,3 +691,27 @@ fn command_words_split_the_arguments() {
     assert_eq!(get("after.3").as_deref(), Some(""));
     assert_eq!(get("word.4"), None);
 }
+
+#[tokio::test]
+async fn map_when_lines_compare_in_file_order() {
+    let grading = bot(
+        "ask \"?\" into=\"r\"\nmap \"n\" \"{{r}}\" ignore-case=#true {\n when matches=#\"^(3|tr[eê]s)$\"# \"3\"\n when starts-with=\"seis\" \"6\"\n \"sete\" \"7\"\n when contains=\"e\" \"tem e\"\n else \"?\"\n}\nreply \"{{n}}\"",
+    );
+    for (typed, expected) in [
+        ("TRÊS", "3"),
+        ("3", "3"),
+        ("seis mesmo", "6"),
+        ("Sete", "7"),
+        ("dez", "tem e"),
+        ("um", "?"),
+    ] {
+        let mut fx = Fake::default();
+        let (mut cursor, _) = run(&grading, &mut fx).await;
+        answer(&grading, &mut cursor, typed, &mut fx).await;
+        assert_eq!(
+            fx.texts().last().map(String::as_str),
+            Some(expected),
+            "{typed}"
+        );
+    }
+}

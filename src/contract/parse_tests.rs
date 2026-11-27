@@ -587,3 +587,19 @@ fn command_words_are_known_paths() {
         "`word.N` or `after.N`",
     );
 }
+
+#[test]
+fn map_when_lines() {
+    ok(&command(
+        "map \"n\" \"x\" { when matches=#\"^\\d+$\"# \"num\"; when contains=\"a\" \"a\"; else \"?\" }",
+    ));
+    has_error(
+        &command("map \"n\" \"x\" { when contains=\"a\" equals=\"b\" \"y\" }"),
+        "one operator",
+    );
+    has_error(
+        &command("map \"n\" \"x\" { when matches=\"(\" \"y\" }"),
+        "invalid regular expression",
+    );
+    has_error(&command("map \"n\" \"x\" { when \"y\" }"), "one operator");
+}

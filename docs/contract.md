@@ -319,6 +319,12 @@ map "nota" "{{resposta}}" ignore-case=#true {
 if "{{nota}}" equals="?" { reply "Não entendi a nota."; stop }
 ```
 
+A `when` line matches with any [condition operator](#conditions) instead of
+an exact text, so a table stays short: `when matches=#"^(3|tr[eê]s)$"# "3"`
+covers "3", "três" and "tres". Lines are tried in file order and the first
+that matches wins; `ignore-case` applies to every line, patterns included.
+`when` and `else` are therefore not cases.
+
 ## Control flow
 
 ```kdl
